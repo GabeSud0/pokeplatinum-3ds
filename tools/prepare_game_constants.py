@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from git_checkout import is_git_checkout
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_UPSTREAM = ROOT / "build" / "upstream"
 DEFAULT_OUTPUT = ROOT / "build" / "game-constants"
@@ -105,16 +107,17 @@ def pinned_metang(upstream: Path, cache: Path) -> Path:
         raise ValueError(f"{wrap_file}: unsafe Metang revision")
 
     cache.parent.mkdir(parents=True, exist_ok=True)
-    if not (cache / ".git").is_dir():
+    if not is_git_checkout(cache):
         if cache.exists():
             raise ValueError(f"{cache}: exists but is not a Git checkout")
+        # Ordinary clone only when the path is empty; never replace a
+        # T3-linked worktree (those already have a .git file).
         subprocess.run(
             ["git", "clone", "--quiet", "--depth", "1", "--branch", revision, url, str(cache)],
             check=True,
         )
     else:
-        # Refresh to the wrapped revision, even if a previous run had a
-        # different version of upstream checked out in the same cache.
+        # Refresh in place (ordinary clone or linked worktree). Never rmtree+clone.
         subprocess.run(
             ["git", "-C", str(cache), "fetch", "--quiet", "--depth", "1", "origin", revision],
             check=True,

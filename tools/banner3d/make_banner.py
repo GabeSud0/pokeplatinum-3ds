@@ -63,14 +63,17 @@ def cgfx_from_titledemo(archive, pycgfx_dir, work):
 
 
 def fetch_pycgfx(dest, commit):
-    if os.path.isfile(os.path.join(dest, "main.py")):
+    # .git may be a directory (ordinary clone) or a file (T3-linked worktree).
+    git_meta = os.path.join(dest, ".git")
+    if os.path.isfile(os.path.join(dest, "main.py")) and os.path.exists(git_meta):
         head = subprocess.run(["git", "-C", dest, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         if head == commit:
             return
     print(f"Fetching pycgfx ({commit[:7]}) into {dest}")
     os.makedirs(dest, exist_ok=True)
     git = lambda *a: subprocess.run(["git", "-C", dest, *a], check=True, stdout=subprocess.DEVNULL)
-    if not os.path.isdir(os.path.join(dest, ".git")):
+    # Never replace a linked worktree with git init / a fresh clone.
+    if not os.path.exists(git_meta):
         git("init", "-q")
     git("fetch", "-q", "--depth", "1", PYCGFX_REPO, commit)
     git("checkout", "-q", "--force", "FETCH_HEAD")

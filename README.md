@@ -281,6 +281,10 @@ make game                   # the game for the 3DS
 make game-cia ROM=...       # the same, as a HOME Menu .cia
 ```
 
+In a T3 Code agent worktree, do not delete `build/{upstream,NitroSDK,NitroSystem,metang,pycgfx}`
+or run a destructive wipe of those paths; they may be linked git worktrees.
+`bootstrap.py --clean` resets them in place (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
 The same game code also builds as **`pokeplatinum-pc`**, a PC runner without
 a screen, for finding quickly how far the game gets and where it stops
 ([`3ds_port/game/README.md`](3ds_port/game/README.md), which also covers

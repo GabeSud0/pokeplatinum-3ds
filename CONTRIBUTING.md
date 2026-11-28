@@ -49,6 +49,13 @@ Rename the new file to the next number (`0005-…patch`) and commit it in this
 repository. Keep each patch focused on one change, and wrap changes to SDK
 behaviour in `#ifdef SDK_PORT_3DS` so the original build still works.
 
+**T3 Code agent worktrees:** folders under `build/`
+(`upstream`, `NitroSDK`, `NitroSystem`, `metang`, `pycgfx`) may be linked git
+worktrees of the project copies. Do not `rm -rf` those paths, and prefer
+`python tools/bootstrap.py` (with `--clean` only when you need a reset) over
+deleting them by hand. `--clean` resets linked worktrees in place; deleting
+them breaks TaskFolders restore with “Could not recreate the worktree”.
+
 ## Code style
 
 - **C:** match the surrounding code. In `3ds_port/`, four-space indents and

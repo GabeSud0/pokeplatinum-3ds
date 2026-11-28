@@ -11,6 +11,10 @@ Result:
     build/NitroSDK/     the NitroSDK decompilation, at the revision the pinned
     build/NitroSystem/  pokeplatinum uses (its subprojects/*.wrap files),
                         with patches/<name>/*.patch applied
+
+In a T3 Code agent worktree, build/{upstream,NitroSDK,NitroSystem} may be
+linked git worktrees. --clean resets those in place instead of deleting them;
+never manually rm -rf those paths inside a T3 agent checkout.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from git_checkout import is_git_checkout, is_linked_worktree, remove_checkout, sync_checkout
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_FILE = ROOT / "upstream.lock"
@@ -75,7 +81,7 @@ def git(*args: str, cwd: Path | None = None, capture: bool = False) -> str:
 
 
 def current_commit(repo: Path) -> str | None:
-    if not (repo / ".git").exists():
+    if not is_git_checkout(repo):
         return None
     return git("rev-parse", "HEAD", cwd=repo, capture=True)
 
@@ -98,47 +104,88 @@ def apply_patches(dest: Path, patch_dir: Path) -> None:
         git("apply", str(patch), cwd=dest)
 
 
-def prepare(name: str, dest: Path, url: str, commit: str, patch_dir: Path) -> None:
+def prepare(name: str, dest: Path, url: str, commit: str, patch_dir: Path, *, force: bool = False) -> None:
     """Make dest a clean checkout of url@commit with patch_dir applied."""
     have = current_commit(dest)
     if have is None:
+        if dest.exists() and any(dest.iterdir()) and not is_git_checkout(dest):
+            sys.exit(
+                f"{dest.relative_to(ROOT)} exists but is not a Git checkout.\n"
+                "Remove it manually only if it is not a T3-linked worktree, "
+                "then re-run bootstrap."
+            )
         fetch(dest, url, commit)
-    elif have != commit:
-        sys.exit(
-            f"{dest.relative_to(ROOT)} is at {have[:12]}, but {commit[:12]} is wanted.\n"
-            "Run with --clean to re-fetch."
-        )
+    elif force or have != commit:
+        if not force and have != commit:
+            sys.exit(
+                f"{dest.relative_to(ROOT)} is at {have[:12]}, but {commit[:12]} is wanted.\n"
+                "Run with --clean to re-fetch (linked worktrees are reset in place)."
+            )
+        print(f"{name}: resetting to {commit[:12]} ...")
+        sync_checkout(dest, url, commit)
     else:
         dirty = git("status", "--porcelain", cwd=dest, capture=True)
-        if dirty:
+        if dirty and not force:
             sys.exit(
                 f"{dest.relative_to(ROOT)} already has local changes "
-                "(patches applied or edits).\nRun with --clean to start fresh."
+                "(patches applied or edits).\n"
+                "Run with --clean to start fresh (linked worktrees are reset in place)."
             )
-        print(f"{name}: already at {commit[:12]}")
+        if force:
+            print(f"{name}: resetting working tree at {commit[:12]} ...")
+            sync_checkout(dest, url, commit)
+        else:
+            print(f"{name}: already at {commit[:12]}")
     apply_patches(dest, patch_dir)
+
+
+def _display_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def clean_fetched_sources() -> None:
+    """Remove ordinary clones; leave linked worktrees for in-place reset."""
+    for d in (UPSTREAM_DIR, *(BUILD_DIR / n for n in SUBPROJECTS)):
+        if not d.exists():
+            continue
+        if is_linked_worktree(d):
+            print(f"Keeping linked worktree {_display_path(d)} (will reset in place)")
+            continue
+        print(f"Removing {_display_path(d)}")
+        remove_checkout(d)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--clean", action="store_true", help="delete fetched sources first")
+    parser.add_argument(
+        "--clean",
+        action="store_true",
+        help="delete ordinary clones (or reset linked worktrees) then re-fetch",
+    )
     args = parser.parse_args()
 
     if shutil.which("git") is None:
         sys.exit("Git is not installed or not on PATH.")
 
     if args.clean:
-        for d in (UPSTREAM_DIR, *(BUILD_DIR / n for n in SUBPROJECTS)):
-            if d.exists():
-                print(f"Removing {d.relative_to(ROOT)}")
-                shutil.rmtree(d)
+        clean_fetched_sources()
 
     lock = read_lock(LOCK_FILE)
-    prepare("pokeplatinum", UPSTREAM_DIR, lock["url"], lock["commit"], PATCH_ROOT / "pokeplatinum")
+    prepare(
+        "pokeplatinum",
+        UPSTREAM_DIR,
+        lock["url"],
+        lock["commit"],
+        PATCH_ROOT / "pokeplatinum",
+        force=args.clean,
+    )
 
     for name in SUBPROJECTS:
         url, revision = read_wrap(name)
-        prepare(name, BUILD_DIR / name, url, revision, PATCH_ROOT / name)
+        prepare(name, BUILD_DIR / name, url, revision, PATCH_ROOT / name, force=args.clean)
 
     print("Done: build/upstream, " + ", ".join(f"build/{n}" for n in SUBPROJECTS))
 

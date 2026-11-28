@@ -53,10 +53,15 @@ def git(*args: str) -> str:
 
 
 def prepare_checkout(url: str, revision: str, destination: Path) -> None:
-    """Fetch/check out the pinned SHA, refusing unrelated or dirty trees."""
+    """Fetch/check out the pinned SHA, refusing unrelated or dirty trees.
+
+    Accepts both ordinary clones (.git directory) and linked worktrees
+    (.git file); never deletes the destination to re-clone.
+    """
     destination = destination.resolve()
+    git_meta = destination / ".git"
     if destination.exists():
-        if not (destination / ".git").is_dir():
+        if not git_meta.exists():
             raise ValueError(f"{destination}: exists but is not a git checkout")
         origin = git("-C", str(destination), "remote", "get-url", "origin")
         if origin != url:

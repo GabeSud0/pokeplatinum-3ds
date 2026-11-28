@@ -128,6 +128,38 @@ class GameConstantGenerationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected Metang repository"):
                 pinned_metang(upstream, root / "metang")
 
+    def test_pinned_metang_treats_git_file_as_checkout(self):
+        """Linked worktrees use a .git file; must refresh in place, not clone."""
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            upstream = root / "upstream"
+            (upstream / "subprojects").mkdir(parents=True)
+            (upstream / "subprojects/metang.wrap").write_text(
+                "[wrap-git]\n"
+                "url = https://github.com/lhearachel/metang.git\n"
+                "revision = v0.2.0-python\n",
+                encoding="utf-8",
+            )
+            cache = root / "metang"
+            cache.mkdir()
+            (cache / ".git").write_text(
+                "gitdir: /fake/repo/.git/worktrees/metang\n", encoding="utf-8"
+            )
+            (cache / "metang.py").write_text("# stub\n", encoding="utf-8")
+            calls: list[list[str]] = []
+
+            def fake_run(cmd, check=True):
+                calls.append(list(cmd))
+                return None
+
+            with patch("prepare_game_constants.subprocess.run", side_effect=fake_run):
+                result = pinned_metang(upstream, cache)
+            self.assertEqual(result, cache / "metang.py")
+            self.assertTrue(any(c[:2] == ["git", "-C"] and "fetch" in c for c in calls))
+            self.assertFalse(any("clone" in c for c in calls))
+
 
 if __name__ == "__main__":
     unittest.main()
