@@ -617,6 +617,13 @@ uint32_t NitroPort_Gx3dShadowHullParts(const void *const *lists, const uint32_t 
  * ground round it the one on its own ground moved up, as long and as far
  * out, and the two didn't meet: "2 shadows"): each vertex moved by its
  * height over fromY (none below it). */
+/* A model's polygons (its shapes' lists, as for
+ * NitroPort_Gx3dShadowHullParts) as triangles, in the lists' own
+ * coordinates (out, at most max); the shapes lying flat on the ground (none
+ * of it over flatY: a painted shadow) left out when flatY > 0. For the
+ * shade map (nitro_port_shademap.h). Returns the triangles written. */
+uint32_t NitroPort_Gx3dListTriangles(const void *const *lists, const uint32_t *bytes, uint32_t count, int32_t flatY,
+                                     int32_t (*out)[3][3], uint32_t max);
 uint32_t NitroPort_Gx3dShadowHullPartsFrom(const void *const *lists, const uint32_t *bytes, uint32_t count,
                                            int32_t shearX, int32_t shearZ, int32_t flatY, int32_t join, int32_t fromY,
                                            int32_t (*out)[3], uint32_t max, uint32_t *corners, uint32_t parts);

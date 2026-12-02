@@ -6300,3 +6300,67 @@ void NitroPort_Gx3dRefreshStatus(void)
     initialize();
     refresh_status(sResults);
 }
+/* (see the header) */
+uint32_t NitroPort_Gx3dListTriangles(const void *const *lists,const uint32_t *bytes,uint32_t count,int32_t flatY,
+                                     int32_t (*out)[3][3],uint32_t max)
+{
+    uint32_t i,n=0;
+    int32_t (*v)[3]=NULL;
+    uint32_t vcap=0;
+    if(!lists || !bytes || !out || !max)return 0;
+    for(i=0;i<count && n<max;i++){
+        DlInfo *info;
+        uint32_t o,run=0,type=0,inRun=0,nv=0;
+        if(!lists[i] || bytes[i]<4u || (bytes[i]&3u))continue;
+        info=dl_survey(lists[i],bytes[i]/4u,3u);
+        if(!info)continue;
+        if(flatY>0){
+            int32_t top=0;
+            for(o=0;o<info->nops;o++){
+                const unsigned op=info->ops[o]&255u;
+                if(op>=0x23u && op<=0x28u && info->xyz[o][1]>top)top=info->xyz[o][1];
+            }
+            /* (a shape lying flat on the ground: its painted shadow) */
+            if(top<=flatY){dl_free(info);continue;}
+        }
+        for(o=0;o<=info->nops && n<max;o++){
+            const unsigned op=o<info->nops?info->ops[o]&255u:0x41u;
+            if(op>=0x23u && op<=0x28u){
+                if(!inRun)continue;
+                if(nv>=vcap){
+                    void *m=realloc(v,(vcap=vcap?vcap*2u:256u)*sizeof(*v));
+                    if(!m){dl_free(info);free(v);return n;}
+                    v=m;
+                }
+                v[nv][0]=info->xyz[o][0];v[nv][1]=info->xyz[o][1];v[nv][2]=info->xyz[o][2];
+                nv++;
+                continue;
+            }
+            if(op!=0x40u && op!=0x41u)continue;
+            if(inRun){
+                /* (the run's polygons as triangles: triangles, quads, strips) */
+                const uint32_t m=nv-run;
+                uint32_t k;
+                static const uint8_t quadStrip[4]={0,1,3,2};
+                const uint32_t per=type==0u?3u:type==1u?4u:type==2u?3u:4u;
+                const uint32_t step=type==0u?3u:type==1u?4u:type==2u?1u:2u;
+                for(k=0;k+per<=m && n<max;k+=step){
+                    uint32_t idx[4],q,t;
+                    for(q=0;q<per;q++)idx[q]=run+k+(type==3u?quadStrip[q]:q);
+                    for(t=0;t+2u<per && n<max;t++){
+                        const uint32_t a=idx[0],b=idx[t+1u],c=idx[t+2u];
+                        for(q=0;q<3u;q++){
+                            out[n][0][q]=v[a][q];out[n][1][q]=v[b][q];out[n][2][q]=v[c][q];
+                        }
+                        n++;
+                    }
+                }
+            }
+            inRun=op==0x40u;
+            if(inRun){type=info->ops[o]>>8;type=((const uint32_t *)lists[i])[type]&3u;run=nv;}
+        }
+        dl_free(info);
+    }
+    free(v);
+    return n;
+}

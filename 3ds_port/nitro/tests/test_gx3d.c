@@ -8,6 +8,7 @@
 #include <nitro_port_gx3d.h>
 #include <nitro_port_gx3d_vertex.h>
 #include <nitro_port_shadow.h>
+#include <nitro_port_shademap.h>
 #include <nitro_port_wide.h>
 #include <math.h>
 #include <stdint.h>
@@ -3753,6 +3754,73 @@ static void test_wall_tint(void)
     NitroPort_SetGroundShadows(0);
 }
 
+/* The shade map (port_shademap.c): a box's columns from its list
+ * (NitroPort_Gx3dListTriangles), its shade on flat ground for a light
+ * going to +x, one unit along for each unit down. */
+static int shade_ground(void *ctx, int32_t hint, int32_t x, int32_t z, int32_t *y)
+{
+    (void)ctx; (void)hint; (void)x; (void)z;
+    *y = 0;
+    return 1;
+}
+static uint32_t box_list(uint32_t *w, int32_t top)
+{
+    /* (x and z -1..1 in the list's units, 4096 to one: -2..2 world units
+     * at posScale 2; y 0..top) */
+    static const int corners[5][4][3] = {
+        { {-1,0,-1},{1,0,-1},{1,1,-1},{-1,1,-1} }, { {-1,0,1},{1,0,1},{1,1,1},{-1,1,1} },
+        { {-1,0,-1},{-1,0,1},{-1,1,1},{-1,1,-1} }, { {1,0,-1},{1,0,1},{1,1,1},{1,1,-1} },
+        { {-1,1,-1},{1,1,-1},{1,1,1},{-1,1,1} },
+    };
+    uint32_t n = 0;
+    int f, v;
+    w[n++] = 0x40u; w[n++] = 1u;   /* BEGIN_VTXS, quads */
+    for (f = 0; f < 5; f++)
+        for (v = 0; v < 4; v++) {
+            const int32_t x = corners[f][v][0] * 4096, y = corners[f][v][1] * top, z = corners[f][v][2] * 4096;
+            w[n++] = 0x23u;
+            w[n++] = ((uint32_t)x & 0xFFFFu) | ((uint32_t)y << 16);
+            w[n++] = (uint32_t)z & 0xFFFFu;
+        }
+    w[n++] = 0x41u;
+    return n;
+}
+static void test_shade_map(void)
+{
+    static uint32_t list[128], flat[128];
+    static int32_t tris[16][3][3];
+    const void *lists[1] = { list }, *flats[1] = { flat };
+    uint32_t bytes[1], flatBytes[1], words = 0;
+    const int32_t way[3] = { 4096, 0, 4096 };
+    const int32_t at = 100 * 4096;
+    int32_t origin[3];
+    int i;
+
+    /* (16 world units tall, 4 across: the list's units are half a world unit at posScale 2) */
+    bytes[0] = box_list(list, 8 * 4096 - 1) * 4u;
+    flatBytes[0] = box_list(flat, 1024) * 4u;
+    CHECK(NitroPort_Gx3dListTriangles(lists, bytes, 1, 0, tris, 16) == 10);
+    CHECK(tris[0][0][0] == -4096 && tris[0][0][1] == 0 && tris[0][0][2] == -4096);
+    CHECK(NitroPort_Gx3dListTriangles(flats, flatBytes, 1, 2048, tris, 16) == 0);   /* (lying flat: left out) */
+
+    NitroPort_ShadeReset();
+    NitroPort_ShadeFrame(at, at, way);
+    CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+    CHECK(!NitroPort_ShadeCaster(flat, flats, flatBytes, 1, 2 * 4096, 2048, at + 64 * 4096, 0, at, 4096, 4096, 4096));
+    for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+    }
+    CHECK(NitroPort_ShadeList(&words, origin) != NULL && words > 0);
+    CHECK(NitroPort_ShadeAt(at, at) == 255);                  /* (under it) */
+    CHECK(NitroPort_ShadeAt(at + 4 * 4096, at) == 255);       /* (beside it, the light's way) */
+    CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);        /* (past its top's reach) */
+    CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);         /* (the sun's side) */
+    CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+    /* (no sun: nothing drawn) */
+    NitroPort_ShadeFrame(at, at, NULL);
+    CHECK(NitroPort_ShadeList(&words, NULL) == NULL);
+    NitroPort_ShadeReset();
+}
+
 int main(void)
 {
     static const NitroGx3dThreadOps ops = {
@@ -3834,4 +3902,5 @@ static void run_all(void)
     test_stack_vec_and_result_refresh();
     test_translucency_and_scene_limits();
     test_edge_marking();
+    test_shade_map();
 }

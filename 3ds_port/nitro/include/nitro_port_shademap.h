@@ -1,0 +1,87 @@
+/*
+ * The shade map: the sun shadows on the ground, worked out once for each
+ * point of it instead of drawn for each thing that casts one (the idea of
+ * the Emerald 3DS remaster's lighting, written afresh: a point of ground is
+ * in the shade if the way from it to the sun is blocked).
+ *
+ * A grid of points over the ground round the player (NITRO_SHADE_TILES
+ * tiles each way, NITRO_SHADE_PER_TILE points a tile), each one's shade
+ * (0 lit .. 255 in full shadow) and the ground's height there. What casts
+ * (the casters: for now the small props, a bench, a sign, a lamp post) is
+ * kept as columns: for each square of the model seen from above (a unit
+ * across), the lowest and the highest of its polygons there. A point is
+ * shaded where the line from it towards the sun passes through a column
+ * between its lowest and highest (four lines a point, a quarter of the way
+ * across it each, for a soft edge): the gap under a bench's seat lets the
+ * sun through, a lamp post's thin pole casts a thin line, and ground
+ * higher than a caster's top isn't shaded by it.
+ *
+ * Worked out when something changes (a caster comes or goes, the sun moves
+ * on, the player walks away from the grid's middle), a little each frame
+ * (NitroPort_ShadeWork's budget); until it's done the last finished map
+ * stays drawn. The finished map is a display list (NitroPort_ShadeList):
+ * strips of quads over the shaded points, laid on the ground's heights,
+ * each corner's grey its shade, sent by the game as a building's soft edge
+ * is (NITRO_GX3D_TAG_RIM: drawn by its grey, a pixel darkened once).
+ *
+ * Coordinates are the game's world, fx32 (16 units a tile). Plain C, on
+ * the game's thread; the PC tests use it as the 3DS does.
+ */
+#ifndef NITRO_PORT_SHADEMAP_H
+#define NITRO_PORT_SHADEMAP_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NITRO_SHADE_TILES 48
+#define NITRO_SHADE_PER_TILE 8
+#define NITRO_SHADE_N (NITRO_SHADE_TILES * NITRO_SHADE_PER_TILE)
+/* (a full shadow's grey, of 31: a building's, NITRO_SHADOW_TREE_BLOB) */
+#define NITRO_SHADE_GREY 26
+
+/* The ground's height (fx32) at x, z (fx32) nearest yHint; 0 if there's
+ * none known there. */
+typedef int (*NitroShadeHeight)(void *ctx, int32_t yHint, int32_t x, int32_t z, int32_t *y);
+
+/* A frame begins: the player at x, z (fx32), the light's way (as
+ * NitroPort_SunWayNow gives it; NULL: no sun, nothing is drawn). */
+void NitroPort_ShadeFrame(int32_t x, int32_t z, const int32_t *way);
+
+/* A caster this frame: a model (key: its resource, the same every frame;
+ * its shapes' lists, count of them, and posScale (fx32) for making its
+ * columns the first time), standing at x, y, z with scale sx, sy, sz (all
+ * fx32), not turned. Its shapes lying flat (under flatY in the lists' own
+ * units) are its painted shadow, left out. 0 if it can't be kept. */
+int NitroPort_ShadeCaster(const void *key, const void *const *lists, const uint32_t *bytes, uint32_t count,
+                          int32_t posScale, int32_t flatY, int32_t x, int32_t y, int32_t z, int32_t sx,
+                          int32_t sy, int32_t sz);
+
+/* Work on the map: up to budget lines towards the sun (4 a point). height:
+ * the ground's. 1 when a new list is finished this call. */
+int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget);
+
+/* The list to draw (NULL: none), in words; drawn translated to origin
+ * (fx32 x, y, z) and scaled by NITRO_SHADE_LIST_SCALE (a vertex's unit an
+ * eighth of the world's). */
+#define NITRO_SHADE_LIST_SCALE 512
+const uint32_t *NitroPort_ShadeList(uint32_t *words, int32_t origin[3]);
+
+/* The shade (0-255) at x, z (fx32) on the finished map, 0 off it. */
+unsigned NitroPort_ShadeAt(int32_t x, int32_t z);
+
+/* For the log: casters kept, columns' models, lines worked out in all,
+ * lists finished, quads in the last. */
+void NitroPort_ShadeStats(unsigned *casters, unsigned *models, unsigned long *lines, unsigned *lists,
+                          unsigned *quads);
+
+/* Everything let go (a new field, the sun shadows off). */
+void NitroPort_ShadeReset(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

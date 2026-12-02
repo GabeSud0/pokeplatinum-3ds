@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 23:35:14 +0000
+Subject: [PATCH] The small props' sun shadows from the shade map
+ (SDK_PORT_3DS)
+
+A small prop's sun shadow (a bench, a stand, a sign) is no longer its
+own outline laid on the ground: the prop is a caster on the shade map
+(nitro_port_shademap.h), which works out for each point of the ground
+round the player whether the way from it to the sun is blocked, as the
+Emerald remaster's lighting does. The sun shows under a bench's seat and
+between its legs. The field tells it where the player is and the sun as
+each frame begins (MapProp_PortGround), the props cast as they're drawn
+(MapProp_PortBegin: the ground's heights are the collision's), and after
+the maps a little more is worked out and the finished map is drawn
+(MapProp_PortShadeMap), marked as a building's soft edge (0x40000010).
+---
+ include/overlay005/map_prop.h |   1 +
+ src/overlay005/fieldmap.c     |   2 +
+ src/overlay005/map_prop.c     | 104 +++++++++++++++++++++++++++++++++-
+ 3 files changed, 106 insertions(+), 1 deletion(-)
+
+diff --git a/include/overlay005/map_prop.h b/include/overlay005/map_prop.h
+index 764f862c..c98c3ca4 100644
+--- a/include/overlay005/map_prop.h
++++ b/include/overlay005/map_prop.h
+@@ -75,6 +75,7 @@ void MapPropManager_Render2(MapPropManager *mapPropManager, AreaDataManager *con
+ // buildings' sun shadows (NULL after).
+ #include "field/field_system_decl.h"
+ void MapProp_PortGround(const FieldSystem *fieldSystem);
++void MapProp_PortShadeMap(void);
+ #endif
+ 
+ #endif // POKEPLATINUM_OV5_MAP_PROP_H
+diff --git a/src/overlay005/fieldmap.c b/src/overlay005/fieldmap.c
+index e1d3a0e6..fe276382 100644
+--- a/src/overlay005/fieldmap.c
++++ b/src/overlay005/fieldmap.c
+@@ -770,6 +770,8 @@ static void ov5_021D15F4(FieldSystem *fieldSystem)
+ #endif
+     LandDataManager_RenderLoadedMaps(fieldSystem->landDataMan, fieldSystem->areaModelAttrs);
+ #ifdef SDK_PORT_3DS
++    // (the shade map, after the maps: map_prop.c)
++    MapProp_PortShadeMap();
+     MapProp_PortGround(NULL);
+ #endif
+ 
+diff --git a/src/overlay005/map_prop.c b/src/overlay005/map_prop.c
+index b9314e16..afd7b8c5 100644
+--- a/src/overlay005/map_prop.c
++++ b/src/overlay005/map_prop.c
+@@ -42,6 +42,8 @@ static PortSeenHull sPortSeen[2][PORT_SEEN_HULLS];
+ static u32 sPortSeenCount[2];
+ static u32 sPortSeenNow = 0;
+ 
++static void MapProp_PortShadeFrame(const FieldSystem *fieldSystem);
++
+ void MapProp_PortGround(const FieldSystem *fieldSystem)
+ {
+     sPortGroundField = fieldSystem;
+@@ -51,6 +53,10 @@ void MapProp_PortGround(const FieldSystem *fieldSystem)
+         sPortSeenNow ^= 1;
+         sPortSeenCount[sPortSeenNow] = 0;
+     }
++
++    if (fieldSystem != NULL) {
++        MapProp_PortShadeFrame(fieldSystem);
++    }
+ }
+ 
+ // (a building at `at` (its place) in another's shadow the frame before:
+@@ -896,6 +902,98 @@ static void MapProp_PortDraw(NNSG3dRenderObj *renderObj, const VecFx32 *position
+     }
+ }
+ 
++// The shade map (nitro_port_shademap.h): the small props cast on it, the
++// ground's heights are the collision's, and it's drawn once a frame after
++// the maps, as a building's soft edge is (0x40000010, NITRO_GX3D_TAG_RIM:
++// by its grey, a pixel darkened once).
++#include <nitro_port_shademap.h>
++#include "field/field_system.h"
++#include "player_avatar.h"
++
++static BOOL MapProp_PortShadeCaster(const MapProp *prop, const VecFx32 *position, const VecFx32 *scale)
++{
++    const NNSG3dResMdlInfo *info = NNS_G3dGetMdlInfo(prop->model);
++    const void *lists[48];
++    u32 bytes[48], count;
++
++    if (info->posScale <= 0) {
++        return FALSE;
++    }
++
++    count = MapProp_PortLists(prop->model, lists, bytes);
++    return NitroPort_ShadeCaster(prop->model, lists, bytes, count, info->posScale, (s32)FX_Div(3 * FX32_ONE / 2, info->posScale), position->x, position->y, position->z, scale->x, scale->y, scale->z) != 0;
++}
++
++static int MapProp_PortShadeHeight(void *ctx, s32 hint, s32 x, s32 z, s32 *y)
++{
++    u8 source;
++    fx32 height;
++
++    if (sPortGroundField == NULL) {
++        return 0;
++    }
++
++    height = TerrainCollisionManager_GetHeight(sPortGroundField, hint, x, z, &source);
++
++    if (source == CALCULATED_HEIGHT_SOURCE_NONE && !TerrainCollisionManager_PortBesideHeight(sPortGroundField, hint, x, z, &height)) {
++        return 0;
++    }
++
++    *y = height;
++    return 1;
++}
++
++// (the field's frame begins: where the player is, and the sun)
++static void MapProp_PortShadeFrame(const FieldSystem *fieldSystem)
++{
++    s32 way[3];
++    const VecFx32 *at;
++
++    if (fieldSystem->playerAvatar == NULL) {
++        return;
++    }
++
++    at = PlayerAvatar_GetPos(fieldSystem->playerAvatar);
++    NitroPort_ShadeFrame(at->x, at->z, NitroPort_SunWayNow(way) ? way : NULL);
++}
++
++// (after the maps: a little more of it worked out, and the finished map drawn)
++void MapProp_PortShadeMap(void)
++{
++    static const MtxFx33 still = { FX32_ONE, 0, 0, 0, FX32_ONE, 0, 0, 0, FX32_ONE };
++    const u32 *list;
++    u32 words;
++    s32 origin[3];
++    VecFx32 at, scale, one = { FX32_ONE, FX32_ONE, FX32_ONE };
++
++    if (sPortGroundField == NULL) {
++        return;
++    }
++
++    NitroPort_ShadeWork(MapProp_PortShadeHeight, NULL, 6000);
++    list = NitroPort_ShadeList(&words, origin);
++
++    if (list == NULL || words == 0) {
++        return;
++    }
++
++    at.x = origin[0];
++    at.y = origin[1];
++    at.z = origin[2];
++    scale.x = scale.y = scale.z = NITRO_SHADE_LIST_SCALE * FX32_ONE;
++    NNS_G3dGlbSetBaseTrans(&at);
++    NNS_G3dGlbSetBaseRot(&still);
++    NNS_G3dGlbSetBaseScale(&scale);
++    NNS_G3dGlbFlush();
++    NNS_G3dGeTexImageParam(GX_TEXFMT_NONE, GX_TEXGEN_NONE, GX_TEXSIZE_S8, GX_TEXSIZE_T8, GX_TEXREPEAT_NONE, GX_TEXFLIP_NONE, GX_TEXPLTTCOLOR0_USE, 0);
++    NNS_G3dGePolygonAttr(GX_LIGHTMASK_NONE, GX_POLYGONMODE_MODULATE, GX_CULL_NONE, 0, 31, 0);
++    MapProp_PortMark(0x40000010);
++    NNS_G3dGeSendDL(list, words * 4);
++    MapProp_PortMark(0);
++    NNS_G3dGlbSetBaseScale(&one);
++    NNS_G3dGlbFlush();
++}
++
+ // (a prop about to be drawn: its mark, and a building's shadow first; not
+ // a mirrored one's)
+ static void MapProp_PortBegin(const MapProp *prop, int index, const AreaDataManager *areaDataManager, const VecFx32 *position, const MtxFx33 *rotation, const VecFx32 *scale)
+@@ -930,7 +1028,11 @@ static void MapProp_PortBegin(const MapProp *prop, int index, const AreaDataMana
+         // as a character's: with the sun to the side a bench's was a
+         // sliver, 2026-11-12, "Bench shadows are not working".
+         // (not one that is a picture standing up: MapProp_PortFlat)
+-        if (!MapProp_PortFlat(prop->renderObj.resMdl) && MapProp_PortBuildingShadow(prop, position, rotation, scale, TRUE)) {
++        // Now (2026-12-02) its shade on the shade map instead
++        // (nitro_port_shademap.h: worked out for each point of the
++        // ground, the way from it to the sun blocked or not, as the
++        // Emerald remaster's; first its outline's, a shadow of its own).
++        if (!MapProp_PortFlat(prop->renderObj.resMdl) && MapProp_PortShadeCaster(prop, position, scale)) {
+             mark |= 0x20000000;
+         }
+     }
+-- 
+2.43.0
+

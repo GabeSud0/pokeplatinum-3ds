@@ -4343,6 +4343,41 @@ then the small props and the land's trees; houses and the scenery later.
     the GPU 6 ms off and 7 to 13 on, its building 6.5 ms and 7.5 to
     12.5, the geometry thread 25 ms a scene and 26 to 31, the game 3.7 ms
     a frame and 5.4.
+- The shade map (2026-12-02, nitro_port_shademap.h, port_shademap.c,
+  patch 0151): the rest of the sun shadows done over, one rule for all
+  of them, a step at a time, each chosen from PC renders (the characters'
+  and the buildings' stay as they are). The idea is the Emerald 3DS
+  remaster's lighting, written afresh: for each point of the ground, is
+  the way from it to the sun blocked? A grid over the ground round the
+  player, 48 tiles each way, 8 points a tile, each point's shade and the
+  ground's height there (the collision's). What casts is kept as
+  columns: for each unit square of a model seen from above, the lowest
+  and highest of its polygons there (NitroPort_Gx3dListTriangles, its
+  shapes lying flat, its painted shadow, left out). A point is shaded
+  where the line from it towards the sun (the way and length the
+  characters' shadows have, NitroPort_SunWayNow) passes through a column
+  between its lowest and highest: four lines a point, a quarter of the
+  way across it each; two or more blocked a full shadow, one half
+  (chosen from a preview: a quarter for each line was paler than every
+  shadow beside it). The sun shows under a bench's seat and between its
+  legs; ground higher than a caster's top isn't shaded by it. Worked out
+  again when something changes (a caster comes, or goes for 60 frames;
+  the sun moves about a degree; the player is 8 tiles from the grid's
+  middle), up to 6,000 lines a frame, the last finished map drawn till
+  then. Drawn as one display list after the maps (MapProp_PortShadeMap):
+  strips of quads over the shaded points, laid a unit above the ground's
+  heights, each corner's grey its shade (26 of 31 a full one), marked as
+  a building's soft edge (NITRO_GX3D_TAG_RIM: by its grey, a pixel
+  darkened once); a column whose corners carry on as those either side
+  do is left out (the quads either side are one); a quad whose corners'
+  heights differ by over 3 units isn't drawn. The log: `[shade] the shade
+  map: N casters, ...` as each one is finished.
+  - Step 1, the small props (a bench, a stand, a sign): casters on the
+    map instead of their outline's shadow (MapProp_PortShadeCaster). A
+    prop that is a picture standing up (a lamp post) still has none.
+    Next: the trees; the ground's steps and ledges; being in a shadow
+    (characters darkened by the map at their feet); the sun moving on
+    a little each frame; performance on a 3DS.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The
