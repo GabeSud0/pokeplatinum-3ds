@@ -1060,7 +1060,7 @@ int NitroPort_ShadeSolid(uint32_t check, const uint8_t *radius, unsigned steps, 
     return caster_seen(model, (float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f);
 }
 
-int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
+static int shade_work(NitroShadeHeight height, void *ctx, uint32_t budget)
 {
     unsigned i, used = 0, pending = 0;
     if (!sSun || !sHaveOrigin) return 0;
@@ -1082,6 +1082,38 @@ list:
     NitroPort_Log("[shade] the shade map: %u casters, %u models, %lu work in all, list %u (%u quads, %u words)",
                   sCasterCount, sModelCount, sLines, sListsMade, sQuads, sListWords[sShown]);
     return 1;
+}
+
+/* (its time, for the log: NitroPort_ShadeTimes) */
+static uint64_t (*sClock)(void);
+static uint64_t sWorkTicks, sWorkLongest;
+static unsigned sWorkCalls;
+
+int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
+{
+    const uint64_t t0 = sClock ? sClock() : 0;
+    const int done = shade_work(height, ctx, budget);
+    if (sClock) {
+        const uint64_t t = sClock() - t0;
+        sWorkTicks += t;
+        if (t > sWorkLongest) sWorkLongest = t;
+        sWorkCalls++;
+    }
+    return done;
+}
+
+void NitroPort_ShadeSetClock(uint64_t (*clock)(void))
+{
+    sClock = clock;
+}
+
+void NitroPort_ShadeTimes(uint64_t *ticks, uint64_t *longest, unsigned *calls)
+{
+    if (ticks) *ticks = sWorkTicks;
+    if (longest) *longest = sWorkLongest;
+    if (calls) *calls = sWorkCalls;
+    sWorkTicks = sWorkLongest = 0;
+    sWorkCalls = 0;
 }
 
 const uint32_t *NitroPort_ShadeList(uint32_t *words, int32_t origin[3])

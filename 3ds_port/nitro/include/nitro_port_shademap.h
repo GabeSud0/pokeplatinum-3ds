@@ -113,6 +113,12 @@ uint32_t NitroPort_ShadeDim(unsigned shade);
 void NitroPort_ShadeStats(unsigned *casters, unsigned *models, unsigned long *lines, unsigned *lists,
                           unsigned *quads);
 
+/* For the log: a clock (its ticks), and NitroPort_ShadeWork's time since
+ * the last NitroPort_ShadeTimes, in all and its longest call, and the
+ * calls (then counted again from 0). Nothing counted with no clock. */
+void NitroPort_ShadeSetClock(uint64_t (*clock)(void));
+void NitroPort_ShadeTimes(uint64_t *ticks, uint64_t *longest, unsigned *calls);
+
 /* Everything let go (a new field, the sun shadows off). */
 void NitroPort_ShadeReset(void);
 

@@ -59,6 +59,7 @@
 #include <nitro_port_lowermenu.h>
 #include <nitro_port_options.h>
 #include <nitro_port_render2d.h>
+#include <nitro_port_shademap.h>
 #include <nitro_port_speed.h>
 #include <nitro_port_wide.h>
 #include <nitro_port_wideart.h>
@@ -2243,6 +2244,7 @@ static void StartDrawers(s32 priority, bool isNew3ds)
         StartDrawer(ENGINE_A | ENGINE_B, priority + 1, priority + 1, 0);
     }
     NitroPort_Render2DSetClock(SystemTick);   /* (the [perf] game line's drawing parts) */
+    NitroPort_ShadeSetClock(SystemTick);      /* (and the shade map's line) */
     __atomic_store_n(&sDrawersStarted, true, __ATOMIC_RELEASE);
 }
 
@@ -2987,6 +2989,18 @@ static void PerfFrame(u64 enter)
                   sGpuCore,
                   soundSamples ? 100.0 * ((double)soundTicks / SYSCLOCK_ARM11) / ((double)soundSamples / 32768.0) : 0.0,
                   sSoundUnderruns);
+    /* (the shade map's work on the game's thread: nitro_port_shademap.h) */
+    {
+        uint64_t shadeTicks, shadeLongest;
+        unsigned shadeCalls;
+
+        NitroPort_ShadeTimes(&shadeTicks, &shadeLongest, &shadeCalls);
+        if (shadeCalls) {
+            NitroPort_Log("[perf] shade map: %.2f ms a frame worked on (%u frames), longest %.2f ms",
+                          (double)shadeTicks * 1000.0 / SYSCLOCK_ARM11 / shadeCalls, shadeCalls,
+                          (double)shadeLongest * 1000.0 / SYSCLOCK_ARM11);
+        }
+    }
     {
         /* every fifth time: the memory left */
         static unsigned memoryLines;
