@@ -170,6 +170,18 @@ jobs:
         shell: bash
         run: bash tools/ci_annotate.sh "Web builder in a browser" bash tools/ci_web_builder.sh
 
+      # A test build for a 3DS before a release (branches and pull
+      # requests): the program alone, to put over sd:/3ds/pokeplatinum.3dsx
+      # (the HOME Menu's .cia opens it too), kept 3 days.
+      - name: Upload the program for testing (not on version tags)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3ds-test-build
+          path: 3ds_port/game/build/3ds/pokeplatinum.3dsx
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Upload the release's files (version tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
