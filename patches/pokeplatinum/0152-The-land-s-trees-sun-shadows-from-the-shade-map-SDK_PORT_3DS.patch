@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 08:01:36 +0000
+Subject: [PATCH] The land's trees' sun shadows from the shade map
+ (SDK_PORT_3DS)
+
+A land tree's sun shadow is no longer its layers laid on the ground as
+polygons, with its trunk's strip and a pool or a forest's floor under
+it: each tree is a caster on the shade map (nitro_port_shademap.h), as
+the small props are. Its shape is read once from its layers' texture
+(NitroPort_Gx3dTreeSolids: how far across the leaves are opaque at each
+unit up, each stretch across a tree of its own) and it is turned round
+its middle, so its shadow falls the same way as the buildings' and the
+props' at any sun. The land model being drawn tells the trees where it
+stands; the texture's alpha is read from the textures as they are
+loaded.
+
+The shade map's list is sent in blocks, only those the view may see
+(NitroPort_ShadeParts, NitroPort_Gx3dSendParts).
+---
+ src/overlay005/land_data.c | 111 +++++++++++++++++++++++++------------
+ src/overlay005/map_prop.c  |  17 ++++--
+ 2 files changed, 88 insertions(+), 40 deletions(-)
+
+diff --git a/src/overlay005/land_data.c b/src/overlay005/land_data.c
+index cc8ff38d..22d09e0a 100644
+--- a/src/overlay005/land_data.c
++++ b/src/overlay005/land_data.c
+@@ -44,19 +44,18 @@ extern int NitroPort_WideScreenExtra(void);
+ //
+ // A land model's tree shapes are read once, the first time it's drawn
+ // (NitroPort_Gx3dTreeLists, the port's): each shape's list as its layers
+-// and its stumps apart, and its trees' shadows as polygons lying on the
+-// ground, for the sun as the port has it now (NitroPort_SunWayNow; made
+-// again as the sun moves on). From then on a tree shape is sent as: its
++// and its stumps apart, its layers lit for the sun as the port has it now
++// (NitroPort_SunWayNow; made again as the sun moves on). From then on a tree shape is sent as: its
+ // layers (their far side from the sun shaded: marked 0x40000004,
+ // NITRO_GX3D_TAG_CANOPY, a COLOR before each vertex what its lit colour
+ // is times); its stumps as the game draws them, the dark patch painted
+ // round them included (2026-11-12: drawn without it, marked 0x40000002,
+ // NITRO_GX3D_TAG_STUMP, a forest's edge showed the lowest leaves of the
+-// trees behind as loose pieces; how a tree meets the ground is to be
+-// worked out again); its shadows marked 0x40000000 (NITRO_GX3D_TAG_SHADE: drawn as
+-// the sun shadows are); what the shape's own list leaves set. The shadows
+-// are polygons like any others to the 3D: nothing is worked out for them
+-// each scene.
++// trees behind as loose pieces); what the shape's own list leaves set. Its
++// trees' shadows are the shade map's (2026-12-02, below); until then they
++// were the layers laid on the ground as polygons, their trunks' and a pool
++// or a forest's floor under them, and at a low sun they could fall
++// another way from the buildings' and the props'.
+ //
+ // The tree textures (the model's own list of its textures' materials says
+ // which materials have them: the materials' names don't always, "s",
+@@ -68,13 +67,51 @@ typedef struct NitroGx3dTreeLists NitroGx3dTreeLists;
+ extern NitroGx3dTreeLists *NitroPort_Gx3dTreeLists(const void *const *lists, const u32 *bytes, u32 count, s32 posScale);
+ extern void NitroPort_Gx3dFreeTreeLists(NitroGx3dTreeLists *trees);
+ extern const void *NitroPort_Gx3dTreeCanopies(const NitroGx3dTreeLists *trees, u32 shape, u32 *bytes);
+-extern const void *NitroPort_Gx3dTreeGround(const NitroGx3dTreeLists *trees, u32 shape, u32 *bytes);
+ extern const void *NitroPort_Gx3dTreeCanopiesLit(NitroGx3dTreeLists *trees, u32 shape, s32 wayX, s32 wayZ, u32 *bytes);
+ extern const void *NitroPort_Gx3dTreeStumps(const NitroGx3dTreeLists *trees, u32 shape, u32 *bytes);
+ extern const void *NitroPort_Gx3dTreeTail(const NitroGx3dTreeLists *trees, u32 shape, u32 *bytes);
+-extern const void *NitroPort_Gx3dTreeShadows(NitroGx3dTreeLists *trees, u32 shape, s32 wayX, s32 wayZ, s32 stretch, u32 *bytes);
+ extern u32 NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *trees, u32 shape, int shadows);
+-extern const void *NitroPort_Gx3dTreeTrunks(const NitroGx3dTreeLists *trees, u32 shape, u32 *bytes);
++
++// The trees' sun shadows from the shade map (2026-12-02, its step 2:
++// nitro_port_shademap.h, the small props' already, map_prop.c): each tree
++// turned round its middle (NitroPort_Gx3dTreeSolids: how far across its
++// leaves' texture is opaque at each height), a caster where it stands.
++// Their shadows laid as polygons, the trunks' and the pools and forests'
++// floors under them, not sent any more.
++#define PORT_TREE_SOLID_STEPS 64
++typedef struct PortTreeSolid {
++    s32 foot[3];
++    u32 check;
++    u8 radius[PORT_TREE_SOLID_STEPS];
++} PortTreeSolid;
++typedef int (*PortTexAlpha)(void *ctx, s32 s, s32 t);
++extern u32 NitroPort_Gx3dTreeSolids(NitroGx3dTreeLists *trees, u32 shape, u32 texture, PortTexAlpha alpha, void *ctx, const PortTreeSolid **out);
++extern int NitroPort_ShadeSolid(u32 check, const u8 *radius, unsigned steps, s32 x, s32 y, s32 z, s32 scale);
++typedef struct PortTexBanks {
++    const unsigned char *texture[4];
++    const unsigned char *palette[6];
++} PortTexBanks;
++typedef struct PortTexel {
++    u16 rgb;
++    u8 alpha;
++} PortTexel;
++extern void NitroPort_Gx3dMapTextureBanks(PortTexBanks *banks);
++extern PortTexel NitroPort_Gx3dSampleTexel(const PortTexBanks *banks, u32 param, u32 palette_base, int s, int t);
++
++typedef struct PortTreeTexture {
++    PortTexBanks banks;
++    u32 param, palette;
++} PortTreeTexture;
++
++static int Port_TreeAlpha(void *ctx, s32 s, s32 t)
++{
++    const PortTreeTexture *tex = ctx;
++    return NitroPort_Gx3dSampleTexel(&tex->banks, tex->param, tex->palette, s, t).alpha;
++}
++
++// (where the land model being drawn is, for its trees' feet: Port_DrawLand)
++static VecFx32 sPortLandPos;
++static fx32 sPortLandScale;
+ 
+ static const char *const sPortTreeTextures[] = {
+     "tree01", "tree2_01", "tree04_2", "tree3_01", "tree3_02",
+@@ -108,6 +145,7 @@ typedef struct PortLandTrees {
+     u8 count;
+     u8 built;
+     NitroGx3dTreeLists *made;
++    fx32 posScale;
+     u32 used;   // (when it was last looked up: the one longest ago let go)
+ } PortLandTrees;
+ 
+@@ -292,6 +330,29 @@ static void Port_LandTreeShape(NNSG3dRS *rs)
+         return;
+     }
+ 
++    // (its trees into the shade map, as they stand: the land model's
++    // place, its list's units in it)
++    {
++        const NNSG3dResMatData *matData = NNS_G3dGetMatDataByIdx(rs->pResMat, idx);
++        const PortTreeSolid *solids;
++        PortTreeTexture tex;
++        u32 n, t;
++
++        NitroPort_Gx3dMapTextureBanks(&tex.banks);
++        tex.param = matData->texImageParam;
++        tex.palette = matData->texPlttBase;
++        n = NitroPort_Gx3dTreeSolids(slot->made, k, tex.param ^ (tex.palette * 2654435761u), Port_TreeAlpha, &tex, &solids);
++
++        for (t = 0; t < n; t++) {
++            const fx32 posScale = slot->posScale;
++            const s32 x = sPortLandPos.x + (s32)((s64)solids[t].foot[0] * posScale / FX32_ONE * sPortLandScale / FX32_ONE);
++            const s32 y = sPortLandPos.y + (s32)((s64)solids[t].foot[1] * posScale / FX32_ONE * sPortLandScale / FX32_ONE);
++            const s32 z = sPortLandPos.z + (s32)((s64)solids[t].foot[2] * posScale / FX32_ONE * sPortLandScale / FX32_ONE);
++
++            NitroPort_ShadeSolid(solids[t].check, solids[t].radius, PORT_TREE_SOLID_STEPS, x, y, z, sPortLandScale);
++        }
++    }
++
+     // (the layers with their far side from the sun shaded, marked
+     // 0x40000004, NITRO_GX3D_TAG_CANOPY; else as they are)
+     list = NitroPort_Gx3dTreeCanopiesLit(slot->made, k, way[0], way[1], &bytes);
+@@ -316,29 +377,6 @@ static void Port_LandTreeShape(NNSG3dRS *rs)
+         }
+     }
+ 
+-    // (the model's x is the screen's right and its z towards the camera,
+-    // as the field's camera looks at it)
+-    // (the pools and the forests' floors first, marked 0x40000008,
+-    // NITRO_GX3D_TAG_GROUND: made with the shadows' list)
+-    {
+-        u32 groundBytes;
+-        const void *ground;
+-
+-        list = NitroPort_Gx3dTreeShadows(slot->made, k, way[0], way[1], way[2], &bytes);
+-        ground = NitroPort_Gx3dTreeGround(slot->made, k, &groundBytes);
+-        Port_LandTreeList(0x40000008, ground, groundBytes);
+-
+-        // (the layers laid on the ground, marked 0x40000000,
+-        // NITRO_GX3D_TAG_SHADE; then the trunks', 0x40000018,
+-        // NITRO_GX3D_TAG_TRUNK)
+-        if (list != NULL) {
+-            Port_LandTreeParts(0x40000000, slot->made, k, 1);
+-        }
+-
+-        if (NitroPort_Gx3dTreeTrunks(slot->made, k, &bytes) != NULL) {
+-            Port_LandTreeParts(0x40000018, slot->made, k, 2);
+-        }
+-    }
+     list = NitroPort_Gx3dTreeTail(slot->made, k, &bytes);
+     NNS_G3dGeSendDL(list, bytes);
+     NNS_G3dRSSetFlag(rs, NNS_G3D_RSFLAG_SKIP);
+@@ -356,6 +394,8 @@ static void Port_DrawLand(NNSG3dRenderObj *renderObj, const VecFx32 *pos, const
+         return;
+     }
+ 
++    sPortLandPos = *pos;
++    sPortLandScale = scale->x;
+     NNS_G3dRenderObjSetCallBack(renderObj, Port_LandTreeShape, NULL, NNS_G3D_SBC_SHP, NNS_G3D_SBC_CALLBACK_TIMING_A);
+     Easy3D_DrawRenderObj(renderObj, pos, rot, scale);
+     NNS_G3dRenderObjResetCallBack(renderObj);
+@@ -367,7 +407,8 @@ static void Port_DrawLand(NNSG3dRenderObj *renderObj, const VecFx32 *pos, const
+         slot->built = TRUE;
+ 
+         if (slot->count > 0) {
+-            slot->made = NitroPort_Gx3dTreeLists(slot->lists, slot->bytes, slot->count, NNS_G3dGetMdlInfo(renderObj->resMdl)->posScale);
++            slot->posScale = NNS_G3dGetMdlInfo(renderObj->resMdl)->posScale;
++            slot->made = NitroPort_Gx3dTreeLists(slot->lists, slot->bytes, slot->count, slot->posScale);
+         }
+     }
+ }
+diff --git a/src/overlay005/map_prop.c b/src/overlay005/map_prop.c
+index afd7b8c5..694ba162 100644
+--- a/src/overlay005/map_prop.c
++++ b/src/overlay005/map_prop.c
+@@ -902,10 +902,12 @@ static void MapProp_PortDraw(NNSG3dRenderObj *renderObj, const VecFx32 *position
+     }
+ }
+ 
+-// The shade map (nitro_port_shademap.h): the small props cast on it, the
+-// ground's heights are the collision's, and it's drawn once a frame after
+-// the maps, as a building's soft edge is (0x40000010, NITRO_GX3D_TAG_RIM:
+-// by its grey, a pixel darkened once).
++// The shade map (nitro_port_shademap.h): the small props cast on it (and
++// the land's trees, land_data.c), the ground's heights are the
++// collision's, and it's drawn once a frame after the maps, as a building's
++// soft edge is (0x40000010, NITRO_GX3D_TAG_RIM: by its grey, a pixel
++// darkened once), the blocks of it the view may see.
++#include <nitro_port_gx3d.h>
+ #include <nitro_port_shademap.h>
+ #include "field/field_system.h"
+ #include "player_avatar.h"
+@@ -988,7 +990,12 @@ void MapProp_PortShadeMap(void)
+     NNS_G3dGeTexImageParam(GX_TEXFMT_NONE, GX_TEXGEN_NONE, GX_TEXSIZE_S8, GX_TEXSIZE_T8, GX_TEXREPEAT_NONE, GX_TEXFLIP_NONE, GX_TEXPLTTCOLOR0_USE, 0);
+     NNS_G3dGePolygonAttr(GX_LIGHTMASK_NONE, GX_POLYGONMODE_MODULATE, GX_CULL_NONE, 0, 31, 0);
+     MapProp_PortMark(0x40000010);
+-    NNS_G3dGeSendDL(list, words * 4);
++    {
++        u32 count;
++        const NitroGx3dPart *parts = NitroPort_ShadeParts(&count);
++
++        NitroPort_Gx3dSendParts(list, words, parts, count);
++    }
+     MapProp_PortMark(0);
+     NNS_G3dGlbSetBaseScale(&one);
+     NNS_G3dGlbFlush();
+-- 
+2.43.0
+

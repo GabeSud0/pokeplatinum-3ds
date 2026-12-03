@@ -6,23 +6,32 @@
  *
  * A grid of points over the ground round the player (NITRO_SHADE_TILES
  * tiles each way, NITRO_SHADE_PER_TILE points a tile), each one's shade
- * (0 lit .. 255 in full shadow) and the ground's height there. What casts
- * (the casters: for now the small props, a bench, a sign, a lamp post) is
- * kept as columns: for each square of the model seen from above (a unit
- * across), the lowest and the highest of its polygons there. A point is
- * shaded where the line from it towards the sun passes through a column
- * between its lowest and highest (four lines a point, a quarter of the way
- * across it each, for a soft edge): the gap under a bench's seat lets the
- * sun through, a lamp post's thin pole casts a thin line, and ground
- * higher than a caster's top isn't shaded by it.
+ * (0 lit .. 255 in full shadow) and the ground's height there; under it,
+ * four places round each point (a quarter of the way across it each, a
+ * unit apart), each shaded or not: two or more shaded, the point's in
+ * full shadow, one, half (a soft edge). What casts (the casters):
+ * - the small props (a bench, a sign): kept as columns, for each square
+ *   of the model seen from above (a unit across) the lowest and the
+ *   highest of its polygons there. A place is shaded where the line from
+ *   it towards the sun passes through a column between its lowest and
+ *   highest: the gap under a bench's seat lets the sun through, and
+ *   ground higher than a caster's top isn't shaded by it;
+ * - the land's trees (2026-12-02, step 2): each turned round its middle,
+ *   how far across its leaves reach at each unit up
+ *   (NitroPort_Gx3dTreeSolids, from their texture). Each unit up, that
+ *   round slice is laid along the light onto the ground at the tree's
+ *   foot's height, and the places inside it shaded: much less work than
+ *   a line from each place, a forest being hundreds of trees.
  *
  * Worked out when something changes (a caster comes or goes, the sun moves
  * on, the player walks away from the grid's middle), a little each frame
  * (NitroPort_ShadeWork's budget); until it's done the last finished map
  * stays drawn. The finished map is a display list (NitroPort_ShadeList):
- * strips of quads over the shaded points, laid on the ground's heights,
- * each corner's grey its shade, sent by the game as a building's soft edge
- * is (NITRO_GX3D_TAG_RIM: drawn by its grey, a pixel darkened once).
+ * the flat stretches alike as rectangles, the rest strips of quads over
+ * the shaded points, laid on the ground's heights, each corner's grey its
+ * shade, in blocks the game sends only when the view may see them
+ * (NitroPort_ShadeParts), as a building's soft edge is
+ * (NITRO_GX3D_TAG_RIM: drawn by its grey, a pixel darkened once).
  *
  * Coordinates are the game's world, fx32 (16 units a tile). Plain C, on
  * the game's thread; the PC tests use it as the 3DS does.
@@ -59,8 +68,17 @@ int NitroPort_ShadeCaster(const void *key, const void *const *lists, const uint3
                           int32_t posScale, int32_t flatY, int32_t x, int32_t y, int32_t z, int32_t sx,
                           int32_t sy, int32_t sz);
 
-/* Work on the map: up to budget lines towards the sun (4 a point). height:
- * the ground's. 1 when a new list is finished this call. */
+/* A tree this frame, turned round its middle (the land's trees:
+ * NitroPort_Gx3dTreeSolids): radius[k] how far across it reaches (in
+ * quarters of a unit) k to k + 1 units above its foot, steps of them;
+ * check the same for trees of the same outline; its foot at x, y, z, its
+ * size scale (fx32). 0 if it can't be kept. */
+int NitroPort_ShadeSolid(uint32_t check, const uint8_t *radius, unsigned steps, int32_t x, int32_t y, int32_t z,
+                         int32_t scale);
+
+/* Work on the map: up to about budget work (a line from a place towards
+ * the sun 8, a row of a tree's slice 1, a point 1). height: the ground's.
+ * 1 when a new list is finished this call. */
 int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget);
 
 /* The list to draw (NULL: none), in words; drawn translated to origin
@@ -69,10 +87,15 @@ int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget);
 #define NITRO_SHADE_LIST_SCALE 512
 const uint32_t *NitroPort_ShadeList(uint32_t *words, int32_t origin[3]);
 
+/* The list's parts (NitroPort_Gx3dSendParts: the view's only), count of
+ * them; NULL with none. */
+struct NitroGx3dPart;
+const struct NitroGx3dPart *NitroPort_ShadeParts(uint32_t *count);
+
 /* The shade (0-255) at x, z (fx32) on the finished map, 0 off it. */
 unsigned NitroPort_ShadeAt(int32_t x, int32_t z);
 
-/* For the log: casters kept, columns' models, lines worked out in all,
+/* For the log: casters kept, models (columns and trees), work done in all,
  * lists finished, quads in the last. */
 void NitroPort_ShadeStats(unsigned *casters, unsigned *models, unsigned long *lines, unsigned *lists,
                           unsigned *quads);

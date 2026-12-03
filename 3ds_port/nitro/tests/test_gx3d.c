@@ -3815,6 +3815,29 @@ static void test_shade_map(void)
     CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);        /* (past its top's reach) */
     CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);         /* (the sun's side) */
     CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+    /* (a tree turned round its middle: a trunk a unit across 4 up, its
+     * leaves 6 units across from 4 to 12 up) */
+    {
+        uint8_t radius[16] = { 0 };
+        for (i = 0; i < 12; i++) radius[i] = i < 4 ? 4 : 24;
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeSolid(1234u, radius, 16, at, 0, at, 4096));
+        CHECK(NitroPort_ShadeSolid(1234u, radius, 16, at, 0, at, 4096));   /* (the same one: kept once) */
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        {
+            unsigned casters = 0, models = 0;
+            NitroPort_ShadeStats(&casters, &models, NULL, NULL, NULL);
+            CHECK(casters == 1 && models == 1);
+        }
+        CHECK(NitroPort_ShadeAt(at, at) == 255);                 /* (its trunk) */
+        CHECK(NitroPort_ShadeAt(at + 8 * 4096, at) == 255);      /* (its leaves') */
+        CHECK(NitroPort_ShadeAt(at + 14 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);       /* (past its top's reach) */
+        CHECK(NitroPort_ShadeAt(at - 8 * 4096, at) == 0);        /* (the sun's side) */
+        CHECK(NitroPort_ShadeAt(at + 8 * 4096, at + 9 * 4096) == 0);
+    }
     /* (no sun: nothing drawn) */
     NitroPort_ShadeFrame(at, at, NULL);
     CHECK(NitroPort_ShadeList(&words, NULL) == NULL);

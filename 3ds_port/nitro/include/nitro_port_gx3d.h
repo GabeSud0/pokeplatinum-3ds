@@ -427,6 +427,20 @@ uint32_t NitroPort_Gx3dSurveyTurned(const NitroGx3dListSurvey *survey, void *dst
  *   z; fx32, a unit long), stretch fx32. To send between the Stumps and
  *   the Tail, marked NITRO_GX3D_TAG_SHADE, with the shape's material still
  *   set (its texture is the shadow's shape). */
+/* A part of a list made by the port (the land's trees', the shade map's):
+ * its place in the list's words (at, how many) and the box its vertices
+ * are in, as the list's VTX commands give them. */
+typedef struct NitroGx3dPart {
+    uint32_t at, words;
+    int32_t lo[3], hi[3];
+} NitroGx3dPart;
+/* A list made in parts sent to the geometry engine as
+ * NitroPort_GxFifoWords would send it, but for the parts whose box is all
+ * outside one side of the view, with the matrices as the commands sent so
+ * far leave them (as NitroPort_Gx3dTreeSend: the whole list while
+ * polygons beside the view are kept). On the game's thread, between
+ * commands (after NNS_G3dGeFlushBuffer); the words sent. */
+uint32_t NitroPort_Gx3dSendParts(const uint32_t *list, uint32_t words, const NitroGx3dPart *parts, uint32_t count);
 typedef struct NitroGx3dTreeLists NitroGx3dTreeLists;
 NitroGx3dTreeLists *NitroPort_Gx3dTreeLists(const void *const *lists, const uint32_t *bytes, uint32_t count,
                                             int32_t posScale);
@@ -473,6 +487,25 @@ const void *NitroPort_Gx3dTreeGround(const NitroGx3dTreeLists *trees, uint32_t s
  * NNS_G3dGeFlushBuffer); the words sent. */
 uint32_t NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *trees, uint32_t shape, int shadows);
 uint32_t NitroPort_Gx3dTreeCount(const NitroGx3dTreeLists *trees, uint32_t shape);
+/* The shape's trees for the shade map (nitro_port_shademap.h,
+ * NitroPort_ShadeSolid), each turned round its middle: where it stands
+ * (foot: x, the ground's y, z, in the list's units) and how far across
+ * from its middle its layers' texture is opaque, radius[k] (in quarters of
+ * a world unit) k to k + 1 world units above its foot; the same check for
+ * trees of the same outline. alpha(ctx, s, t): the texture's alpha (0-31)
+ * at texel s, t (the list's texture coordinates / 16, before wrapping).
+ * Made once, again when asked with another texture (a number for the
+ * texture the alpha comes from). How many trees; *out their list, kept
+ * with the lists. */
+#define NITRO_GX3D_SOLID_STEPS 64
+typedef struct NitroGx3dTreeSolid {
+    int32_t foot[3];
+    uint32_t check;
+    uint8_t radius[NITRO_GX3D_SOLID_STEPS];
+} NitroGx3dTreeSolid;
+typedef int (*NitroGx3dTexAlpha)(void *ctx, int32_t s, int32_t t);
+uint32_t NitroPort_Gx3dTreeSolids(NitroGx3dTreeLists *trees, uint32_t shape, uint32_t texture, NitroGx3dTexAlpha alpha,
+                                  void *ctx, const NitroGx3dTreeSolid **out);
 /* An MTX_TRANS (x, y, z: as its parameters, fx32) packed for a display
  * list, into dst: its bytes (16), 0 if it doesn't fit. */
 uint32_t NitroPort_Gx3dTranslateCommand(void *dst, uint32_t dstBytes, int32_t x, int32_t y, int32_t z);

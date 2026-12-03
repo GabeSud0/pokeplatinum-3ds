@@ -4375,9 +4375,30 @@ then the small props and the land's trees; houses and the scenery later.
   - Step 1, the small props (a bench, a stand, a sign): casters on the
     map instead of their outline's shadow (MapProp_PortShadeCaster). A
     prop that is a picture standing up (a lamp post) still has none.
-    Next: the trees; the ground's steps and ledges; being in a shadow
-    (characters darkened by the map at their feet); the sun moving on
-    a little each frame; performance on a 3DS.
+  - Step 2, the land's trees (2026-12-03, look B of three previews):
+    casters on the map instead of their layers laid on the ground, the
+    trunks' strips and the pools and forests' floors under them (at a
+    low sun those fell another way from the buildings' and props'). A
+    tree's shape is read once from its layers' texture
+    (NitroPort_Gx3dTreeSolids): the layers sampled half a unit apart,
+    the stretches across that are opaque each a tree of its own (Celestic
+    Town's firs are two to a polygon), each turned round its own middle,
+    how far across it reaches at each unit up. On the map each unit's
+    round slice is laid along the light at the foot's height and the
+    places inside it shaded (NitroPort_ShadeSolid): 35 times less work
+    than a line from each place (3.5 s for Twinleaf's 678 on a PC, now
+    under 100 ms). Under each point four places a unit apart, shaded or
+    not, for every caster (props' lines too); two or more shaded a full
+    shadow, one half. The list's flat stretches alike are rectangles, and
+    it's in blocks of 32 points a side, each with its box, the game
+    sending those the view may see (NitroPort_ShadeParts,
+    NitroPort_Gx3dSendParts); room for 196,608 words (Pastoria's forest
+    at a high sun is 105,000). The ground's heights are kept as the sun
+    moves on. Still slow with hundreds of trees (a whole map again after
+    a recentre or a caster gone, up to 6,000 work a frame): steps 5 and 6.
+    Next: the ground's steps and ledges; being in a shadow (characters
+    darkened by the map at their feet); the sun moving on a little each
+    frame; performance on a 3DS.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The

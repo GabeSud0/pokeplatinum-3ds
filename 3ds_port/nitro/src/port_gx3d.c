@@ -4418,10 +4418,7 @@ typedef struct TreeLeaf {          /* (a standing polygon, for its far side's sh
  * of one square of the map, TREE_CELL units a side, in command words of
  * their own, and the box their vertices are in. The game's thread sends
  * the parts the view can see (NitroPort_Gx3dTreeSend). */
-typedef struct TreePart {
-    uint32_t at, words;
-    int32_t lo[3], hi[3];
-} TreePart;
+typedef NitroGx3dPart TreePart;
 typedef struct TreeRun { uint32_t first, key; } TreeRun;   /* (a tree's first polygon, and its square) */
 typedef struct TreeParts {
     TreePart *part;
@@ -4446,6 +4443,9 @@ typedef struct TreeShape {
     int32_t litWay[2];
     int litSet;
     uint32_t *ends, nends;         /* (its rows' trees at an open end: leaves, tree_row_ends) */
+    NitroGx3dTreeSolid *solids;    /* (its trees for the shade map: NitroPort_Gx3dTreeSolids) */
+    uint32_t nsolids, solidTexture;
+    int solidSet;
 } TreeShape;
 struct NitroGx3dTreeLists {
     uint32_t count;
@@ -5105,6 +5105,7 @@ void NitroPort_Gx3dFreeTreeLists(NitroGx3dTreeLists *t)
         free(t->shape[i].shadow);free(t->shape[i].polys);
         free(t->shape[i].leaves);free(t->shape[i].lit);free(t->shape[i].stand);free(t->shape[i].ground);
         free(t->shape[i].litPart);free(t->shape[i].shadowPart);free(t->shape[i].ends);
+        free(t->shape[i].solids);
     }
     free(t->stands);
     free(t);
@@ -5133,6 +5134,196 @@ const void *NitroPort_Gx3dTreeTail(const NitroGx3dTreeLists *t,uint32_t shape,ui
 uint32_t NitroPort_Gx3dTreeCount(const NitroGx3dTreeLists *t,uint32_t shape)
 {
     return t && shape<t->count?t->shape[shape].trees:0u;
+}
+/* The shade map's trees (NitroPort_Gx3dTreeSolids): each tree's layers
+ * (its polygons standing up, fixed 0, with the same foot) sampled half a
+ * unit apart, where the texture is opaque: a grid across (x) and up. Then
+ * the stretches across that are opaque at some height, each a tree of its
+ * own (2026-12-02: Celestic Town's small firs are two to a polygon, and
+ * turned round the polygon's middle they were one shadow three times as
+ * wide as either), turned round its own middle: how far across from it
+ * it's opaque, the furthest at each unit up. */
+#define SOLID_SAMPLE 2                          /* (samples a unit) */
+#define SOLID_HALF 64                           /* (samples either side of the foot) */
+#define SOLID_W (2 * SOLID_HALF)
+#define SOLID_H (NITRO_GX3D_SOLID_STEPS * SOLID_SAMPLE)
+#define SOLID_GAP 2                             /* (a gap this many samples wide or less: one tree) */
+static uint32_t solid_check(const uint8_t *r)
+{
+    uint32_t h=2166136261u,k;
+    for(k=0;k<NITRO_GX3D_SOLID_STEPS;k++)h=(h^r[k])*16777619u;
+    return h;
+}
+static uint32_t solid_poly_check(const TreePoly *p,uint32_t h)
+{
+    unsigned i;
+    for(i=0;i<p->n;i++){
+        h=(h^(uint32_t)p->u[i])*16777619u;h=(h^(uint32_t)p->h[i])*16777619u;
+        h=(h^(uint32_t)p->st[i][0])*16777619u;h=(h^(uint32_t)p->st[i][1])*16777619u;
+    }
+    return h;
+}
+/* (a polygon's opaque samples into grid[up][across], across SOLID_HALF at
+ * the foot) */
+static void solid_poly(const TreePoly *p,int32_t unit,NitroGx3dTexAlpha alpha,void *ctx,uint8_t *grid)
+{
+    unsigned v;
+    if(p->n<3)return;
+    /* (a fan of triangles from its first corner) */
+    for(v=1;v+1<p->n;v++){
+        const unsigned c[3]={0,v,v+1};
+        float u[3],h[3],s[3],t[3],ulo,uhi,hlo,hhi,den;
+        int a,b,a0,a1,b0,b1;
+        unsigned i;
+        for(i=0;i<3;i++){
+            u[i]=(float)p->u[c[i]]/unit;h[i]=(float)p->h[c[i]]/unit;
+            s[i]=(float)p->st[c[i]][0]/16.0f;t[i]=(float)p->st[c[i]][1]/16.0f;
+        }
+        den=(h[1]-h[2])*(u[0]-u[2])+(u[2]-u[1])*(h[0]-h[2]);
+        if(den>-1e-6f && den<1e-6f)continue;
+        ulo=uhi=u[0];hlo=hhi=h[0];
+        for(i=1;i<3;i++){
+            if(u[i]<ulo)ulo=u[i];
+            if(u[i]>uhi)uhi=u[i];
+            if(h[i]<hlo)hlo=h[i];
+            if(h[i]>hhi)hhi=h[i];
+        }
+        a0=(int)floorf(ulo*SOLID_SAMPLE);a1=(int)ceilf(uhi*SOLID_SAMPLE);
+        b0=(int)floorf(hlo*SOLID_SAMPLE);b1=(int)ceilf(hhi*SOLID_SAMPLE);
+        if(a0<-SOLID_HALF)a0=-SOLID_HALF;
+        if(a1>SOLID_HALF-1)a1=SOLID_HALF-1;
+        if(b0<0)b0=0;
+        if(b1>SOLID_H-1)b1=SOLID_H-1;
+        for(b=b0;b<=b1;b++)
+            for(a=a0;a<=a1;a++){
+                const float pu=((float)a+0.5f)/SOLID_SAMPLE,ph=((float)b+0.5f)/SOLID_SAMPLE;
+                const float w0=((h[1]-h[2])*(pu-u[2])+(u[2]-u[1])*(ph-h[2]))/den;
+                const float w1=((h[2]-h[0])*(pu-u[2])+(u[0]-u[2])*(ph-h[2]))/den;
+                const float w2=1.0f-w0-w1;
+                uint8_t *g=&grid[b*SOLID_W+a+SOLID_HALF];
+                if(*g || w0<0.0f || w1<0.0f || w2<0.0f)continue;
+                if(alpha(ctx,(int32_t)floorf(w0*s[0]+w1*s[1]+w2*s[2]),(int32_t)floorf(w0*t[0]+w1*t[1]+w2*t[2]))>=16)*g=1;
+            }
+    }
+}
+/* (room for one more solid) */
+static NitroGx3dTreeSolid *solid_more(TreeShape *sh,uint32_t *cap)
+{
+    if(sh->nsolids>=*cap){
+        NitroGx3dTreeSolid *more=realloc(sh->solids,(*cap=*cap?*cap*2u:32u)*sizeof(*more));
+        if(!more)return NULL;
+        sh->solids=more;
+    }
+    memset(&sh->solids[sh->nsolids],0,sizeof(sh->solids[0]));
+    return &sh->solids[sh->nsolids++];
+}
+/* (a tree's stretches across, its solids, from its grid) */
+static void solid_split(TreeShape *sh,uint32_t *cap,const int32_t foot[3],const uint8_t *grid,int32_t unit)
+{
+    uint8_t any[SOLID_W];
+    int a,b;
+    memset(any,0,sizeof(any));
+    for(b=0;b<SOLID_H;b++)
+        for(a=0;a<SOLID_W;a++)any[a]|=grid[b*SOLID_W+a];
+    for(a=0;a<SOLID_W;){
+        int end,gap;
+        float mid;
+        NitroGx3dTreeSolid *o;
+        if(!any[a]){a++;continue;}
+        for(end=a,gap=0;end+1<SOLID_W && gap<=SOLID_GAP;){
+            end++;
+            gap=any[end]?0:gap+1;
+        }
+        if(!any[end])end-=gap;   /* (end: its last opaque sample) */
+        mid=((float)(a+end+1)*0.5f-SOLID_HALF)/SOLID_SAMPLE;
+        if((o=solid_more(sh,cap))==NULL)return;
+        o->foot[0]=foot[0]+(int32_t)lroundf(mid*unit);
+        o->foot[1]=foot[1];
+        o->foot[2]=foot[2];
+        for(b=0;b<SOLID_H;b++){
+            int k;
+            for(k=a;k<=end;k++){
+                if(!grid[b*SOLID_W+k])continue;
+                {
+                    const float u=((float)k+0.5f-SOLID_HALF)/SOLID_SAMPLE-mid;
+                    const float r=(u<0.0f?-u:u)+0.5f/SOLID_SAMPLE;
+                    const unsigned q=r*4.0f>255.0f?255u:(unsigned)(r*4.0f+0.5f);
+                    if(q>o->radius[b/SOLID_SAMPLE])o->radius[b/SOLID_SAMPLE]=(uint8_t)q;
+                }
+            }
+        }
+        o->check=solid_check(o->radius);
+        a=end+1;
+    }
+}
+uint32_t NitroPort_Gx3dTreeSolids(NitroGx3dTreeLists *t,uint32_t shape,uint32_t texture,NitroGx3dTexAlpha alpha,
+                                  void *ctx,const NitroGx3dTreeSolid **out)
+{
+    TreeShape *sh;
+    if(out)*out=NULL;
+    if(!t || shape>=t->count || !alpha)return 0;
+    sh=&t->shape[shape];
+    if(!sh->solidSet || sh->solidTexture!=texture){
+        uint32_t i,j,n=0,cap=0,(*trees)[4]=NULL;   /* (a tree's first polygon, its polygons' check, its solids' first and end) */
+        uint8_t *grid=NULL;
+        free(sh->solids);
+        sh->solids=NULL;
+        sh->nsolids=0;
+        sh->solidSet=1;
+        sh->solidTexture=texture;
+        if(sh->npolys){
+            trees=calloc(sh->npolys,sizeof(*trees));
+            grid=malloc(SOLID_W*SOLID_H);
+        }
+        if(!trees || !grid){
+            free(trees);free(grid);
+            if(out)*out=NULL;
+            return 0;
+        }
+        /* (the trees: their feet, in the order they first come) */
+        for(i=0;i<sh->npolys;i++){
+            const TreePoly *p=&sh->polys[i];
+            if(p->fixed)continue;
+            for(j=0;j<n;j++)
+                if(!memcmp(sh->polys[trees[j][0]].base,p->base,sizeof(p->base)))break;
+            if(j==n){
+                trees[n][0]=i;
+                trees[n][1]=2166136261u;
+                n++;
+            }
+            trees[j][1]=solid_poly_check(p,trees[j][1]);
+        }
+        for(j=0;j<n;j++){
+            const int32_t *foot=sh->polys[trees[j][0]].base;
+            uint32_t k,m;
+            trees[j][2]=sh->nsolids;
+            /* (a tree just like one before: its solids again, where it stands) */
+            for(k=0;k<j && trees[k][1]!=trees[j][1];k++){
+            }
+            if(k<j){
+                const int32_t *was=sh->polys[trees[k][0]].base;
+                for(m=trees[k][2];m<trees[k][3];m++){
+                    NitroGx3dTreeSolid *o=solid_more(sh,&cap);
+                    if(!o)break;
+                    *o=sh->solids[m];
+                    o->foot[0]+=foot[0]-was[0];
+                    o->foot[1]=foot[1];
+                    o->foot[2]=foot[2];
+                }
+            }else{
+                memset(grid,0,SOLID_W*SOLID_H);
+                for(i=0;i<sh->npolys;i++){
+                    const TreePoly *p=&sh->polys[i];
+                    if(!p->fixed && !memcmp(p->base,foot,sizeof(p->base)))solid_poly(p,t->lift,alpha,ctx,grid);
+                }
+                solid_split(sh,&cap,foot,grid,t->lift);
+            }
+            trees[j][3]=sh->nsolids;
+        }
+        free(trees);free(grid);
+    }
+    if(out)*out=sh->solids;
+    return sh->nsolids;
 }
 static int32_t tree_fx(int64_t v)
 {
@@ -5660,13 +5851,30 @@ static int box_hidden(GeoState *g,const int32_t lo[3],const int32_t hi[3])
     }
     return !(behind && front);
 }
+/* (the parts the view may see, those that follow one another in one go;
+ * the words sent) */
+static uint32_t send_parts(const uint32_t *list,const NitroGx3dPart *part,uint32_t n)
+{
+    uint32_t i,sent=0,from=0,to=0;
+    for(i=0;i<n;i++){
+        if(box_hidden(sResults,part[i].lo,part[i].hi))continue;
+        if(to!=part[i].at){
+            if(to>from)NitroPort_GxFifoWords(list+from,to-from);
+            from=part[i].at;
+        }
+        to=part[i].at+part[i].words;
+        sent+=part[i].words;
+    }
+    if(to>from)NitroPort_GxFifoWords(list+from,to-from);
+    return sent;
+}
 /* (see the header) */
 uint32_t NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *t,uint32_t shape,int shadows)
 {
     const TreeShape *sh;
     const uint32_t *list;
     const TreePart *part;
-    uint32_t n,words,i,sent=0,from=0,to=0;
+    uint32_t n,words;
     if(!t || shape>=t->count || shadows<0 || shadows>2)return 0;
     sh=&t->shape[shape];
     if(shadows?!sh->sunSet:!sh->litSet)return 0;
@@ -5687,22 +5895,22 @@ uint32_t NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *t,uint32_t shape,int s
         NitroPort_GxFifoWords(list,words);
         return words;
     }
-    /* (the parts seen that follow one another, in one go; a part's place
-     * is in the whole list's words) */
+    /* (a part's place is in the whole list's words) */
     if(shadows==2){
         list=sh->shadow;
     }
-    for(i=0;i<n;i++){
-        if(box_hidden(sResults,part[i].lo,part[i].hi))continue;
-        if(to!=part[i].at){
-            if(to>from)NitroPort_GxFifoWords(list+from,to-from);
-            from=part[i].at;
-        }
-        to=part[i].at+part[i].words;
-        sent+=part[i].words;
+    return send_parts(list,part,n);
+}
+/* (see the header) */
+uint32_t NitroPort_Gx3dSendParts(const uint32_t *list,uint32_t words,const NitroGx3dPart *part,uint32_t n)
+{
+    if(!list || !words)return 0;
+    initialize();
+    if(!part || !n || sDec.need>0 || NitroPort_ShadowReachOn() || TAG_KEPT(sTagGame)){
+        NitroPort_GxFifoWords(list,words);
+        return words;
     }
-    if(to>from)NitroPort_GxFifoWords(list+from,to-from);
-    return sent;
+    return send_parts(list,part,n);
 }
 /* (see the header) */
 typedef struct HullPoint { int64_t x,z; int32_t y; } HullPoint;

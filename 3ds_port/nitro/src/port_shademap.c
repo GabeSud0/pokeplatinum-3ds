@@ -12,11 +12,15 @@
 #define N NITRO_SHADE_N
 #define STEP (16.0f / NITRO_SHADE_PER_TILE)   /* (world units between points) */
 #define UNKNOWN_H INT16_MIN
-#define MODELS 64
-#define CASTERS 512
+#define MODELS 128
+#define CASTERS 1024
+#define CASTER_HASH 4096   /* (a power of two, over twice CASTERS) */
 #define MODEL_TRIS 2048
 #define MODEL_CELLS 4096
-#define LIST_WORDS 49152
+#define LIST_WORDS 196608
+/* (the list's blocks, cells a side, and room for them all) */
+#define BLOCK 32
+#define PARTS (((N + BLOCK - 1) / BLOCK) * ((N + BLOCK - 1) / BLOCK))
 /* (a caster not seen for this many frames is let go: its map's gone) */
 #define CASTER_GONE 60
 /* (the grid moves when the player is this many tiles from its middle) */
@@ -33,6 +37,9 @@ typedef struct ShadeModel {
     float x0, z0, top;          /* (its columns' corner, world units from where it stands; its top) */
     int nx, nz;
     int16_t *lo, *hi;           /* (each column's lowest and highest, sixteenths of a unit; lo > hi: none) */
+    float *radius;              /* (a tree's: how far across it reaches, world units, each stepHeight up) */
+    float stepHeight;
+    int steps;
     int ok;
 } ShadeModel;
 
@@ -47,8 +54,12 @@ static ShadeModel sModels[MODELS];
 static unsigned sModelCount, sModelNext;
 static ShadeCaster sCasters[CASTERS];
 static unsigned sCasterCount;
+static int16_t sCasterHash[CASTER_HASH];   /* (a caster's index + 1, by its model and place; 0 none) */
+static int sCastersMoved = 1;              /* (casters let go since the table was made) */
 
 static uint8_t sShade[N * N];
+#define SUB (2 * N)
+static uint8_t sSub[SUB * SUB];  /* (the four places round each point, a unit apart: 1 shaded) */
 static int16_t sHeight[N * N];   /* (eighths of a unit) */
 static int sOriginX, sOriginZ;   /* (world units: the grid's first point) */
 static int sHaveOrigin;
@@ -57,6 +68,8 @@ static int sDirty;               /* (a caster stamped since the last list) */
 
 static uint32_t sLists[2][LIST_WORDS];
 static uint32_t sListWords[2];
+static NitroGx3dPart sParts[2][PARTS];
+static uint32_t sPartCount[2];
 static int sListOriginX[2], sListOriginZ[2];
 static int sShown = -1;          /* (the list drawn; -1 none) */
 static uint8_t sShownShade[N * N];   /* (the shown list's shade, for NitroPort_ShadeAt) */
@@ -69,7 +82,7 @@ static int sHaveWay;
 static unsigned long sLines;
 static unsigned sListsMade, sQuads;
 
-static void grid_clear(void);
+static void grid_clear(int ground);
 
 /* ---------------------------------------------------------------- models */
 
@@ -89,6 +102,7 @@ static void model_free(ShadeModel *m)
 {
     free(m->lo);
     free(m->hi);
+    free(m->radius);
     memset(m, 0, sizeof(*m));
 }
 
@@ -103,6 +117,58 @@ static void column_put(ShadeModel *m, float x, float y, float z)
     if (v > m->hi[cz * m->nx + cx]) m->hi[cz * m->nx + cx] = v;
 }
 
+/* (a slot for a new model: a free one, else the next in turn; casters of
+ * the one let go are let go too) */
+static unsigned model_slot(void)
+{
+    unsigned i, t;
+    if (sModelCount < MODELS) {
+        i = sModelCount++;
+    } else {
+        int gone = 0;
+        i = sModelNext;
+        sModelNext = (sModelNext + 1u) % MODELS;
+        for (t = 0; t < sCasterCount;) {
+            if (sCasters[t].model == (int)i) {
+                sCasters[t] = sCasters[--sCasterCount];
+                gone = 1;
+            } else {
+                t++;
+            }
+        }
+        if (gone) grid_clear(0);
+        sCastersMoved = 1;
+    }
+    model_free(&sModels[i]);
+    return i;
+}
+
+static int model_find(const void *key, uint32_t check, int32_t sx, int32_t sy, int32_t sz)
+{
+    unsigned i;
+    for (i = 0; i < sModelCount; i++) {
+        const ShadeModel *m = &sModels[i];
+        if (m->key == key && m->check == check && m->sx == sx && m->sy == sy && m->sz == sz) return m->ok ? (int)i : -2;
+    }
+    return -1;
+}
+
+static int model_columns(ShadeModel *m)
+{
+    int t;
+    m->lo = malloc((size_t)m->nx * m->nz * sizeof(*m->lo));
+    m->hi = malloc((size_t)m->nx * m->nz * sizeof(*m->hi));
+    if (!m->lo || !m->hi) {
+        model_free(m);
+        return 0;
+    }
+    for (t = 0; t < m->nx * m->nz; t++) {
+        m->lo[t] = INT16_MAX;
+        m->hi[t] = INT16_MIN;
+    }
+    return 1;
+}
+
 /* (a model's columns, from its triangles; -1 if it has none or is too big) */
 static int model_make(const void *key, const void *const *lists, const uint32_t *bytes, uint32_t count,
                       int32_t posScale, int32_t flatY, int32_t sx, int32_t sy, int32_t sz)
@@ -115,31 +181,12 @@ static int model_make(const void *key, const void *const *lists, const uint32_t 
     uint32_t n, t, i;
     ShadeModel *m;
 
-    for (i = 0; i < sModelCount; i++) {
-        m = &sModels[i];
-        if (m->key == key && m->check == check && m->sx == sx && m->sy == sy && m->sz == sz)
-            return m->ok ? (int)i : -1;
+    {
+        const int found = model_find(key, check, sx, sy, sz);
+        if (found != -1) return found < 0 ? -1 : found;
     }
-    /* (a slot: a free one, else the next in turn; casters of the one let
-     * go are let go too) */
-    if (sModelCount < MODELS) {
-        i = sModelCount++;
-    } else {
-        i = sModelNext;
-        sModelNext = (sModelNext + 1u) % MODELS;
-        int gone = 0;
-        for (t = 0; t < sCasterCount;) {
-            if (sCasters[t].model == (int)i) {
-                sCasters[t] = sCasters[--sCasterCount];
-                gone = 1;
-            } else {
-                t++;
-            }
-        }
-        if (gone) grid_clear();
-    }
+    i = model_slot();
     m = &sModels[i];
-    model_free(m);
     m->key = key;
     m->check = check;
     m->sx = sx;
@@ -163,16 +210,7 @@ static int model_make(const void *key, const void *const *lists, const uint32_t 
     m->nz = (int)ceilf(hi[2]) - (int)m->z0 + 1;
     m->top = hi[1];
     if (m->nx <= 0 || m->nz <= 0 || m->nx * m->nz > MODEL_CELLS || hi[1] <= 0.5f) return -1;
-    m->lo = malloc((size_t)m->nx * m->nz * sizeof(*m->lo));
-    m->hi = malloc((size_t)m->nx * m->nz * sizeof(*m->hi));
-    if (!m->lo || !m->hi) {
-        model_free(m);
-        return -1;
-    }
-    for (t = 0; t < (uint32_t)(m->nx * m->nz); t++) {
-        m->lo[t] = INT16_MAX;
-        m->hi[t] = INT16_MIN;
-    }
+    if (!model_columns(m)) return -1;
     /* (each triangle sampled a third of a unit apart: every column it
      * crosses, its height there) */
     for (t = 0; t < n; t++) {
@@ -204,11 +242,16 @@ static int model_make(const void *key, const void *const *lists, const uint32_t 
 
 /* ---------------------------------------------------------------- the grid */
 
-static void grid_clear(void)
+/* (the shade all worked out again; ground: the ground's heights too, the
+ * grid moved. They stay as the sun moves on: asking the collision for
+ * them was the most of the work) */
+static void grid_clear(int ground)
 {
     unsigned i;
     memset(sShade, 0, sizeof(sShade));
-    for (i = 0; i < N * N; i++) sHeight[i] = UNKNOWN_H;
+    memset(sSub, 0, sizeof(sSub));
+    if (ground)
+        for (i = 0; i < N * N; i++) sHeight[i] = UNKNOWN_H;
     sMinX = sMinZ = N;
     sMaxX = sMaxZ = -1;
     for (i = 0; i < sCasterCount; i++) sCasters[i].stamped = 0;
@@ -239,6 +282,29 @@ static int blocked(const ShadeModel *m, const ShadeCaster *c, float x, float y, 
     const float len = sqrtf(dx * dx + dz * dz);
     if (t1 <= 0.0f) return 0;
     if (t0 < 0.0f) t0 = 0.0f;
+    /* (only where the line is over the columns: x - dx t from the model's
+     * corner between 0 and nx, z likewise) */
+    {
+        const float ax = x - c->x - m->x0, az = z - c->z - m->z0;
+        const float a[2] = { ax, az }, d[2] = { dx, dz }, w[2] = { (float)m->nx, (float)m->nz };
+        int k;
+        for (k = 0; k < 2; k++) {
+            if (d[k] > 1e-6f || d[k] < -1e-6f) {
+                float ta = (a[k] - w[k]) / d[k], tb = a[k] / d[k];
+                if (ta > tb) {
+                    const float q = ta;
+                    ta = tb;
+                    tb = q;
+                }
+                if (ta - 0.5f > t0) t0 = ta - 0.5f;
+                if (tb + 0.5f < t1) t1 = tb + 0.5f;
+            } else if (a[k] < 0.0f || a[k] >= w[k]) {
+                return 0;
+            }
+        }
+        if (t0 < 0.0f) t0 = 0.0f;
+        if (t0 > t1) return 0;
+    }
     dt = len > 0.0f ? 0.45f / len : t1 - t0 + 1.0f;
     if (dt > 0.45f) dt = 0.45f;
     for (t = t0; t <= t1 + dt; t += dt) {
@@ -257,57 +323,118 @@ static int blocked(const ShadeModel *m, const ShadeCaster *c, float x, float y, 
     return 0;
 }
 
-/* (a caster's shade into the grid; the lines worked out) */
+/* (a point's shade from its four lines: two or more blocked a full
+ * shadow, one half. Chosen from a preview, 2026-12-02: a quarter for each
+ * line was paler than every shadow beside it) */
+static void shade_points(int ix0, int iz0, int ix1, int iz1, float hint, NitroShadeHeight height, void *ctx)
+{
+    int ix, iz;
+    for (iz = iz0; iz <= iz1; iz++)
+        for (ix = ix0; ix <= ix1; ix++) {
+            const uint8_t *a = &sSub[(2 * iz) * SUB + 2 * ix], *b = a + SUB;
+            const unsigned hit = a[0] + a[1] + b[0] + b[1];
+            sShade[iz * N + ix] = (uint8_t)(hit >= 2u ? 255u : hit ? 128u : 0u);
+            point_height(ix, iz, hint, height, ctx);
+        }
+    if (ix0 < sMinX) sMinX = ix0;
+    if (iz0 < sMinZ) sMinZ = iz0;
+    if (ix1 > sMaxX) sMaxX = ix1;
+    if (iz1 > sMaxZ) sMaxZ = iz1;
+    sDirty = 1;
+}
+
+/* (where a caster's shade may fall, in points: its columns, and moved
+ * along the light by its top; a point more round it for the quads'
+ * corners. 0 if none of it is on the grid) */
+static int caster_box(const ShadeCaster *c, const ShadeModel *m, float dx, float dz, int box[4])
+{
+    const float reach = m->top + 1.0f;
+    float bx0 = c->x + m->x0, bz0 = c->z + m->z0, bx1 = bx0 + m->nx, bz1 = bz0 + m->nz;
+    const float ex = dx * reach, ez = dz * reach;
+    if (ex < 0) bx0 += ex; else bx1 += ex;
+    if (ez < 0) bz0 += ez; else bz1 += ez;
+    box[0] = (int)floorf((bx0 - sOriginX) / STEP) - 1;
+    box[1] = (int)floorf((bz0 - sOriginZ) / STEP) - 1;
+    box[2] = (int)ceilf((bx1 - sOriginX) / STEP) + 1;
+    box[3] = (int)ceilf((bz1 - sOriginZ) / STEP) + 1;
+    if (box[0] < 0) box[0] = 0;
+    if (box[1] < 0) box[1] = 0;
+    if (box[2] > N - 1) box[2] = N - 1;
+    if (box[3] > N - 1) box[3] = N - 1;
+    return box[0] <= box[2] && box[1] <= box[3];
+}
+
+/* (a model's shade: a line towards the sun from each of the four places
+ * round each point that isn't shaded yet; the work done, in lines' steps) */
+static unsigned stamp_lines(ShadeCaster *c, const ShadeModel *m, float dx, float dz, NitroShadeHeight height,
+                            void *ctx)
+{
+    int box[4], ix, iz;
+    unsigned work = 0, s;
+    if (!caster_box(c, m, dx, dz, box)) return 0;
+    for (iz = box[1]; iz <= box[3]; iz++)
+        for (ix = box[0]; ix <= box[2]; ix++) {
+            const float h = point_height(ix, iz, c->y, height, ctx) / 8.0f;
+            const float px = sOriginX + ix * STEP, pz = sOriginZ + iz * STEP;
+            for (s = 0; s < 4u; s++) {
+                uint8_t *sub = &sSub[(2 * iz + (s >> 1)) * SUB + 2 * ix + (s & 1u)];
+                const float ox = (s & 1u ? 0.25f : -0.25f) * STEP, oz = (s & 2u ? 0.25f : -0.25f) * STEP;
+                if (*sub) continue;
+                *sub = (uint8_t)blocked(m, c, px + ox, h, pz + oz, dx, dz);
+                work += 8u;
+            }
+        }
+    shade_points(box[0], box[1], box[2], box[3], c->y, height, ctx);
+    return work;
+}
+
+/* (a disc of the four places round each point, at x, z of radius r, all
+ * world units, shaded; the rows) */
+static unsigned disc(float x, float z, float r)
+{
+    const float bx = (float)sOriginX - STEP * 0.25f, bz = (float)sOriginZ - STEP * 0.25f;   /* (place 0's) */
+    int sz0 = (int)ceilf(z - r - bz), sz1 = (int)floorf(z + r - bz), sz;
+    if (sz0 < 0) sz0 = 0;
+    if (sz1 > SUB - 1) sz1 = SUB - 1;
+    for (sz = sz0; sz <= sz1; sz++) {
+        const float dz = bz + (float)sz - z, half = sqrtf(r * r - dz * dz > 0.0f ? r * r - dz * dz : 0.0f);
+        int sx0 = (int)ceilf(x - half - bx), sx1 = (int)floorf(x + half - bx);
+        if (sx0 < 0) sx0 = 0;
+        if (sx1 > SUB - 1) sx1 = SUB - 1;
+        if (sx0 <= sx1) memset(&sSub[sz * SUB + sx0], 1, (size_t)(sx1 - sx0 + 1));
+    }
+    return sz1 >= sz0 ? (unsigned)(sz1 - sz0 + 1) : 0u;
+}
+
+/* (a tree's shade: each unit up its round slice, laid along the light
+ * where the ground's at its foot's height, half a unit apart; the rows
+ * done and the points) */
+static unsigned stamp_solid(ShadeCaster *c, const ShadeModel *m, float dx, float dz, NitroShadeHeight height,
+                            void *ctx)
+{
+    int box[4], k, h;
+    unsigned work = 0;
+    if (!caster_box(c, m, dx, dz, box)) return 0;
+    for (k = 0; k < m->steps; k++) {
+        const float r = m->radius[k];
+        if (r <= 0.0f) continue;
+        for (h = 0; h < 2; h++) {
+            const float up = ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight;
+            work += disc(c->x + dx * up, c->z + dz * up, r);
+        }
+    }
+    shade_points(box[0], box[1], box[2], box[3], c->y, height, ctx);
+    return work + (unsigned)((box[2] - box[0] + 1) * (box[3] - box[1] + 1));
+}
+
+/* (a caster's shade into the grid; the work done) */
 static unsigned stamp(ShadeCaster *c, NitroShadeHeight height, void *ctx)
 {
     const ShadeModel *m = &sModels[c->model];
     const float wx = (float)sWay[0] / 4096.0f, wz = (float)sWay[1] / 4096.0f, len = (float)sWay[2] / 4096.0f;
-    const float dx = wx * len, dz = wz * len;
-    /* (where its shade may fall: its columns, and moved along the light by
-     * its top; a point more round it for the quads' corners) */
-    const float reach = m->top + 1.0f;
-    float bx0 = c->x + m->x0, bz0 = c->z + m->z0, bx1 = bx0 + m->nx, bz1 = bz0 + m->nz;
-    const float ex = dx * reach, ez = dz * reach;
-    int ix0, iz0, ix1, iz1, ix, iz;
-    unsigned lines = 0;
-    if (ex < 0) bx0 += ex; else bx1 += ex;
-    if (ez < 0) bz0 += ez; else bz1 += ez;
-    ix0 = (int)floorf((bx0 - sOriginX) / STEP) - 1;
-    iz0 = (int)floorf((bz0 - sOriginZ) / STEP) - 1;
-    ix1 = (int)ceilf((bx1 - sOriginX) / STEP) + 1;
-    iz1 = (int)ceilf((bz1 - sOriginZ) / STEP) + 1;
-    if (ix0 < 0) ix0 = 0;
-    if (iz0 < 0) iz0 = 0;
-    if (ix1 > N - 1) ix1 = N - 1;
-    if (iz1 > N - 1) iz1 = N - 1;
     c->stamped = 1;
-    if (ix0 > ix1 || iz0 > iz1) return 0;
-    for (iz = iz0; iz <= iz1; iz++)
-        for (ix = ix0; ix <= ix1; ix++) {
-            const float h = point_height(ix, iz, c->y, height, ctx) / 8.0f;
-            const float px = sOriginX + ix * STEP, pz = sOriginZ + iz * STEP;
-            unsigned hit = 0, s;
-            uint8_t *shade = &sShade[iz * N + ix];
-            /* (four lines a point, a quarter of the way across it each) */
-            for (s = 0; s < 4u; s++) {
-                const float ox = (s & 1u ? 0.25f : -0.25f) * STEP, oz = (s & 2u ? 0.25f : -0.25f) * STEP;
-                hit += (unsigned)blocked(m, c, px + ox, h, pz + oz, dx, dz);
-            }
-            lines += 4u;
-            if (hit) {
-                /* (two lines of four blocked: a full shadow; one, half. Chosen
-                 * from a preview, 2026-12-02: a quarter for each line was
-                 * paler than every shadow beside it) */
-                const unsigned v = hit >= 2u ? 255u : 128u;
-                if (v > *shade) *shade = (uint8_t)v;
-            }
-            if (ix < sMinX) sMinX = ix;
-            if (iz < sMinZ) sMinZ = iz;
-            if (ix > sMaxX) sMaxX = ix;
-            if (iz > sMaxZ) sMaxZ = iz;
-        }
-    sDirty = 1;
-    return lines;
+    return m->radius ? stamp_solid(c, m, wx * len, wz * len, height, ctx)
+                     : stamp_lines(c, m, wx * len, wz * len, height, ctx);
 }
 
 /* ---------------------------------------------------------------- the list */
@@ -369,24 +496,88 @@ static int column_same(int ix, int iz)
     return 1;
 }
 
-static void list_make(void)
+static uint8_t sTaken[N * N];   /* (cells drawn as part of a rectangle) */
+
+/* (cells x0..x1, z0..z1, all flat and alike, as one quad, an eighth of a
+ * unit bigger each way: where its edge meets the strips beside it, at
+ * their corners between its own, no gap shows; a pixel there is darkened
+ * once whichever covers it) */
+static void put_rect(ListOut *o, int x0, int z0, int x1, int z1)
 {
-    const int slot = sShown == 0 ? 1 : 0;
-    ListOut o = { sLists[slot], 0, LIST_WORDS - 8u, 0 };
+    const int i = z0 * N + x0;
+    const unsigned g = (sShade[i] * NITRO_SHADE_GREY + 127u) / 255u;
+    const int32_t y = sHeight[i] + (int32_t)(LIFT * 8.0f);
+    const int32_t ax = (int32_t)(x0 * STEP * 8.0f) - 1, az = (int32_t)(z0 * STEP * 8.0f) - 1;
+    const int32_t bx = (int32_t)((x1 + 1) * STEP * 8.0f) + 1, bz = (int32_t)((z1 + 1) * STEP * 8.0f) + 1;
+    const int32_t cx[4] = { ax, ax, bx, bx }, cz[4] = { az, bz, bz, az };
+    int k;
+    put(o, 0x40u);   /* BEGIN_VTXS */
+    put(o, 1u);      /* quads */
+    for (k = 0; k < 4; k++) {
+        if (!(k & 1)) put(o, 0x23202320u);   /* COLOR, VTX_16, COLOR, VTX_16 */
+        put(o, g | g << 5 | g << 10);
+        put(o, ((uint32_t)cx[k] & 0xFFFFu) | ((uint32_t)y << 16));
+        put(o, (uint32_t)cz[k] & 0xFFFFu);
+    }
+    put(o, 0x41u);   /* END_VTXS */
+}
+
+/* (two heights the same for a rectangle: a quarter of a unit apart or
+ * less, the ground's own steps where the collision's isn't level) */
+static int same_height(int16_t a, int16_t b)
+{
+    return a - b <= 2 && b - a <= 2;
+}
+
+/* (a cell, the quad between points (ix, iz) and (ix + 1, iz + 1), drawn
+ * whole: its corners the same shade and height) */
+static int cell_like(int ix, int iz, int i0)
+{
+    const int i = iz * N + ix;
+    return !sTaken[i] && quad_on(ix, iz) && sShade[i] == sShade[i0] && sShade[i + 1] == sShade[i0] &&
+           sShade[i + N] == sShade[i0] && sShade[i + N + 1] == sShade[i0] && same_height(sHeight[i], sHeight[i0]) &&
+           same_height(sHeight[i + 1], sHeight[i0]) && same_height(sHeight[i + N], sHeight[i0]) &&
+           same_height(sHeight[i + N + 1], sHeight[i0]);
+}
+
+/* (the cells x0..x1, z0..z1 of the grid into the list: the flat cells
+ * alike first, as rectangles, as wide as they go, then as many rows down
+ * as are the same (2026-12-02, the trees: a forest's floor all in the
+ * shade was 3,500 quads, a row of points each); the rest as strips, a row
+ * each. The quads) */
+static unsigned list_block(ListOut *o, int x0, int z0, int x1, int z1)
+{
     int ix, iz;
     unsigned quads = 0;
-    for (iz = sMinZ; iz < sMaxZ && iz < N - 1; iz++) {
-        ix = sMinX;
-        while (ix < sMaxX && ix < N - 1) {
+    for (iz = z0; iz <= z1; iz++)
+        for (ix = x0; ix <= x1; ix++) {
+            int ex, ez, k, ok;
+            const int i = iz * N + ix;
+            if (!cell_like(ix, iz, i)) continue;
+            for (ex = ix; ex + 1 <= x1 && cell_like(ex + 1, iz, i); ex++) {
+            }
+            for (ez = iz, ok = 1; ok && ez + 1 <= z1;) {
+                for (k = ix; k <= ex && ok; k++) ok = cell_like(k, ez + 1, i);
+                if (ok) ez++;
+            }
+            /* (one cell alone: left to the strips) */
+            if (ex == ix && ez == iz) continue;
+            for (k = iz; k <= ez; k++) memset(&sTaken[k * N + ix], 1, (size_t)(ex - ix + 1));
+            put_rect(o, ix, iz, ex, ez);
+            quads++;
+        }
+    for (iz = z0; iz <= z1; iz++) {
+        ix = x0;
+        while (ix <= x1) {
             int end;
-            if (!quad_on(ix, iz)) {
+            if (sTaken[iz * N + ix] || !quad_on(ix, iz)) {
                 ix++;
                 continue;
             }
-            for (end = ix; end < sMaxX && end < N - 1 && quad_on(end, iz); end++) {
+            for (end = ix; end <= x1 && !sTaken[iz * N + end] && quad_on(end, iz); end++) {
             }
-            put(&o, 0x40u);   /* BEGIN_VTXS */
-            put(&o, 3u);      /* quad strip */
+            put(o, 0x40u);   /* BEGIN_VTXS */
+            put(o, 3u);      /* quad strip */
             /* (a column whose corners carry on as the ones either side of
              * it do, the same shade and the ground's slope, left out: the
              * quads either side are one, drawn the same) */
@@ -394,14 +585,56 @@ static void list_make(void)
                 const int first = ix;
                 for (; ix <= end; ix++) {
                     if (ix != first && ix != end && column_same(ix, iz)) continue;
-                    put_pair(&o, ix, iz);
+                    put_pair(o, ix, iz);
                     if (ix != first) quads++;
                 }
             }
-            put(&o, 0x41u);   /* END_VTXS */
+            put(o, 0x41u);   /* END_VTXS */
             ix = end + 1;
         }
     }
+    return quads;
+}
+
+/* (the list in blocks of BLOCK cells a side, each a part with its box: the
+ * game sends those the view may see, NitroPort_Gx3dSendParts) */
+static void list_make(void)
+{
+    const int slot = sShown == 0 ? 1 : 0;
+    ListOut o = { sLists[slot], 0, LIST_WORDS - 8u, 0 };
+    int bx, bz;
+    unsigned quads = 0, parts = 0;
+    memset(sTaken, 0, sizeof(sTaken));
+    for (bz = sMinZ / BLOCK * BLOCK; bz < sMaxZ && bz < N - 1; bz += BLOCK)
+        for (bx = sMinX / BLOCK * BLOCK; bx < sMaxX && bx < N - 1; bx += BLOCK) {
+            const int x0 = bx < sMinX ? sMinX : bx, z0 = bz < sMinZ ? sMinZ : bz;
+            int x1 = bx + BLOCK - 1, z1 = bz + BLOCK - 1, ix, iz;
+            const uint32_t at = o.n;
+            int16_t lo = INT16_MAX, hi = INT16_MIN;
+            if (x1 > sMaxX - 1) x1 = sMaxX - 1;
+            if (x1 > N - 2) x1 = N - 2;
+            if (z1 > sMaxZ - 1) z1 = sMaxZ - 1;
+            if (z1 > N - 2) z1 = N - 2;
+            quads += list_block(&o, x0, z0, x1, z1);
+            if (o.n == at || o.full || parts >= PARTS) continue;
+            for (iz = z0; iz <= z1 + 1; iz++)
+                for (ix = x0; ix <= x1 + 1; ix++) {
+                    const int16_t h = sHeight[iz * N + ix];
+                    if (h == UNKNOWN_H) continue;
+                    if (h < lo) lo = h;
+                    if (h > hi) hi = h;
+                }
+            sParts[slot][parts].at = at;
+            sParts[slot][parts].words = o.n - at;
+            sParts[slot][parts].lo[0] = (int32_t)(x0 * STEP * 8.0f) - 1;
+            sParts[slot][parts].lo[1] = lo + (int32_t)(LIFT * 8.0f);
+            sParts[slot][parts].lo[2] = (int32_t)(z0 * STEP * 8.0f) - 1;
+            sParts[slot][parts].hi[0] = (int32_t)((x1 + 1) * STEP * 8.0f) + 1;
+            sParts[slot][parts].hi[1] = hi + (int32_t)(LIFT * 8.0f);
+            sParts[slot][parts].hi[2] = (int32_t)((z1 + 1) * STEP * 8.0f) + 1;
+            parts++;
+        }
+    sPartCount[slot] = o.full ? 0u : parts;
     sListWords[slot] = o.full ? 0u : o.n;
     sListOriginX[slot] = sOriginX;
     sListOriginZ[slot] = sOriginZ;
@@ -422,6 +655,7 @@ void NitroPort_ShadeReset(void)
     for (i = 0; i < sModelCount; i++) model_free(&sModels[i]);
     sModelCount = sModelNext = 0;
     sCasterCount = 0;
+    sCastersMoved = 1;
     sHaveOrigin = 0;
     sHaveWay = 0;
     sShown = -1;
@@ -444,7 +678,7 @@ void NitroPort_ShadeFrame(int32_t x, int32_t z, const int32_t *way)
         sWay[1] = way[1];
         sWay[2] = way[2];
         sHaveWay = 1;
-        if (sHaveOrigin) grid_clear();
+        if (sHaveOrigin) grid_clear(0);
     }
     /* (the player far from the grid's middle: the grid moves, everything again) */
     if (!sHaveOrigin || fabsf(px - (sOriginX + half)) > RECENTRE_TILES * 16 ||
@@ -452,18 +686,68 @@ void NitroPort_ShadeFrame(int32_t x, int32_t z, const int32_t *way)
         sOriginX = (int)floorf(px / 16.0f) * 16 - half;
         sOriginZ = (int)floorf(pz / 16.0f) * 16 - half;
         sHaveOrigin = 1;
-        grid_clear();
+        grid_clear(1);
     }
     /* (casters gone: their map let go) */
     for (i = 0; i < sCasterCount;) {
         if (sFrame - sCasters[i].seen > CASTER_GONE) {
             const int was = sCasters[i].stamped;
             sCasters[i] = sCasters[--sCasterCount];
-            if (was) grid_clear();
+            sCastersMoved = 1;
+            if (was) grid_clear(0);
         } else {
             i++;
         }
     }
+}
+
+static unsigned caster_hash(int model, float x, float y, float z)
+{
+    uint32_t h = 2166136261u, b[3];
+    memcpy(&b[0], &x, 4);
+    memcpy(&b[1], &y, 4);
+    memcpy(&b[2], &z, 4);
+    h = (h ^ (uint32_t)model) * 16777619u;
+    h = (h ^ b[0]) * 16777619u;
+    h = (h ^ b[1]) * 16777619u;
+    h = (h ^ b[2]) * 16777619u;
+    return (h ^ h >> 15) & (CASTER_HASH - 1u);
+}
+
+static void caster_index(void)
+{
+    unsigned i;
+    memset(sCasterHash, 0, sizeof(sCasterHash));
+    for (i = 0; i < sCasterCount; i++) {
+        unsigned h = caster_hash(sCasters[i].model, sCasters[i].x, sCasters[i].y, sCasters[i].z);
+        while (sCasterHash[h]) h = (h + 1u) & (CASTER_HASH - 1u);
+        sCasterHash[h] = (int16_t)(i + 1u);
+    }
+    sCastersMoved = 0;
+}
+
+/* (a caster seen this frame: kept, or new) */
+static int caster_seen(int model, float x, float y, float z)
+{
+    unsigned h;
+    if (sCastersMoved) caster_index();
+    for (h = caster_hash(model, x, y, z); sCasterHash[h]; h = (h + 1u) & (CASTER_HASH - 1u)) {
+        ShadeCaster *c = &sCasters[sCasterHash[h] - 1];
+        if (c->model == model && c->x == x && c->y == y && c->z == z) {
+            c->seen = sFrame;
+            return 1;
+        }
+    }
+    if (sCasterCount >= CASTERS) return 0;
+    sCasters[sCasterCount].model = model;
+    sCasters[sCasterCount].x = x;
+    sCasters[sCasterCount].y = y;
+    sCasters[sCasterCount].z = z;
+    sCasters[sCasterCount].seen = sFrame;
+    sCasters[sCasterCount].stamped = 0;
+    sCasterCount++;
+    sCasterHash[h] = (int16_t)sCasterCount;
+    return 1;
 }
 
 int NitroPort_ShadeCaster(const void *key, const void *const *lists, const uint32_t *bytes, uint32_t count,
@@ -476,22 +760,49 @@ int NitroPort_ShadeCaster(const void *key, const void *const *lists, const uint3
     if (!sSun) return 0;
     model = model_make(key, lists, bytes, count, posScale, flatY, sx, sy, sz);
     if (model < 0) return 0;
-    for (i = 0; i < sCasterCount; i++) {
-        ShadeCaster *c = &sCasters[i];
-        if (c->model == model && c->x == fx && c->y == fy && c->z == fz) {
-            c->seen = sFrame;
-            return 1;
-        }
+    return caster_seen(model, fx, fy, fz);
+}
+
+/* (a model's own key for the trees: their checks tell them apart) */
+static const char sSolidKey[1];
+
+int NitroPort_ShadeSolid(uint32_t check, const uint8_t *radius, unsigned steps, int32_t x, int32_t y, int32_t z,
+                         int32_t scale)
+{
+    const float k = (float)scale / 4096.0f;
+    float rmax = 0.0f;
+    unsigned s;
+    int model;
+    ShadeModel *m;
+    if (!sSun || !radius || !steps || scale <= 0) return 0;
+    model = model_find(sSolidKey, check, scale, scale, scale);
+    if (model == -1) {
+        int top = -1;
+        model = (int)model_slot();
+        m = &sModels[model];
+        m->key = sSolidKey;
+        m->check = check;
+        m->sx = m->sy = m->sz = scale;
+        for (s = 0; s < steps; s++)
+            if (radius[s]) {
+                if (radius[s] / 4.0f * k > rmax) rmax = radius[s] / 4.0f * k;
+                top = (int)s;
+            }
+        if (top < 0) return 0;
+        /* (its box: a unit across round its middle; its slices) */
+        m->nx = m->nz = 2 * (int)ceilf(rmax);
+        m->x0 = m->z0 = -(float)(int)ceilf(rmax);
+        m->top = (float)(top + 1) * k;
+        m->steps = top + 1;
+        m->stepHeight = k;
+        m->radius = malloc((size_t)m->steps * sizeof(*m->radius));
+        if (!m->radius) return 0;
+        for (s = 0; s < (unsigned)m->steps; s++) m->radius[s] = radius[s] / 4.0f * k;
+        m->ok = 1;
+    } else if (model < 0) {
+        return 0;
     }
-    if (sCasterCount >= CASTERS) return 0;
-    sCasters[sCasterCount].model = model;
-    sCasters[sCasterCount].x = fx;
-    sCasters[sCasterCount].y = fy;
-    sCasters[sCasterCount].z = fz;
-    sCasters[sCasterCount].seen = sFrame;
-    sCasters[sCasterCount].stamped = 0;
-    sCasterCount++;
-    return 1;
+    return caster_seen(model, (float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f);
 }
 
 int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
@@ -509,7 +820,7 @@ int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
     sLines += used;
     if (pending || !sDirty) return 0;
     list_make();
-    NitroPort_Log("[shade] the shade map: %u casters, %u models, %lu lines in all, list %u (%u quads, %u words)",
+    NitroPort_Log("[shade] the shade map: %u casters, %u models, %lu work in all, list %u (%u quads, %u words)",
                   sCasterCount, sModelCount, sLines, sListsMade, sQuads, sListWords[sShown]);
     return 1;
 }
@@ -527,6 +838,16 @@ const uint32_t *NitroPort_ShadeList(uint32_t *words, int32_t origin[3])
         origin[2] = sListOriginZ[sShown] * 4096;
     }
     return sLists[sShown];
+}
+
+const NitroGx3dPart *NitroPort_ShadeParts(uint32_t *count)
+{
+    if (!sSun || sShown < 0 || !sListWords[sShown]) {
+        if (count) *count = 0;
+        return NULL;
+    }
+    if (count) *count = sPartCount[sShown];
+    return sParts[sShown];
 }
 
 unsigned NitroPort_ShadeAt(int32_t x, int32_t z)
