@@ -61,6 +61,7 @@ typedef struct GeoState {
     uint32_t attr, pendingAttr, texparam, plttbase, shininess[32];
     uint32_t tag;            /* (the game's mark on the polygons now: NitroPort_Gx3dTag) */
     uint32_t tint;           /* (under NITRO_GX3D_TAG_CANOPY: the last COLOR, bit 15 set; else 0) */
+    uint32_t dim;            /* (NitroPort_Gx3dDim's: what the colours are times, 255ths, 0 none) */
     int useShininess;
     unsigned frameVertices, framePolygons;
     int32_t lightDir[4][3];
@@ -440,6 +441,16 @@ static void face_tint(const GeoVertex *a,const GeoVertex *b,const GeoVertex *c)
         sFaceMul[0]=256-(int)(a2*235.0/256.0);sFaceMul[1]=256-(int)(a2*225.0/256.0);sFaceMul[2]=256-(int)(a2*195.0/256.0);
     }
     for(k=0;k<3;k++)if(sFaceMul[k]<1)sFaceMul[k]=1;
+}
+/* (NitroPort_Gx3dDim: a colour times s.dim's, a byte a channel in 255ths) */
+static uint16_t dim_colour(uint16_t c)
+{
+    unsigned k,out=c&0x8000u;
+    for(k=0;k<3u;k++){
+        const unsigned mul=(s.dim>>(8u*k))&255u;
+        out|=(((((unsigned)c>>(5u*k))&31u)*mul+127u)/255u)<<(5u*k);
+    }
+    return (uint16_t)out;
 }
 static uint16_t face_colour(uint16_t c)
 {
@@ -899,6 +910,10 @@ static int add_screen_triangle(const NitroGx3dVertex *aa,const NitroGx3dVertex *
         unsigned k;
         for(k=0;k<3u;k++)tri->v[k].color=face_colour(tri->v[k].color);
     }
+    if(s.dim && !sReplaying){
+        unsigned k;
+        for(k=0;k<3u;k++)tri->v[k].color=dim_colour(tri->v[k].color);
+    }
     return 0;
 }
 static void stage_triangle(GeoVertex *a,GeoVertex *b,GeoVertex *c)
@@ -1145,6 +1160,7 @@ static void record_polygon(GeoVertex *a,GeoVertex *b,GeoVertex *c,GeoVertex *d)
         face_tint(a,b,c);
         for(k=0;k<n;k++)r->color[k]=face_colour(r->color[k]);
     }
+    if(s.dim)for(k=0;k<n;k++)r->color[k]=dim_colour(r->color[k]);
     r->count=(uint8_t)n;
     r->attr=s.attr;r->texparam=s.texparam;r->plttbase=s.plttbase;
     r->tag=s.tag;
@@ -2473,6 +2489,7 @@ static void test_command(GeoState *g,unsigned op,const uint32_t *p)
 /* The next SWAP_BUFFERS's time, DISP3DCNT and 3D registers (swap_noted) */
 #define OP_SCENE_REGS 0xF3u
 #define OP_TAG 0xF4u         /* one parameter: the mark on the polygons from here on (NitroPort_Gx3dTag) */
+#define OP_DIM 0xF5u         /* one parameter: their colours' darkening (NitroPort_Gx3dDim) */
 #define SCENE_REGS_WORDS (2u+NITRO_GX3D_REGS_SIZE/4u+4u+1u)
 
 /* The whole engine (s): one command and its parameters. */
@@ -2619,6 +2636,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case OP_CLEAR_STACK_ERROR:s.stackError=0;s.pjLevel=0;break;
     case OP_WIDE_VIEW:set_wide_view(&s,(int)(p[0]&0xFFFFu),(int)(p[0]>>16));break;
     case OP_TAG:s.tag=p[0];s.tint=0;break;
+    case OP_DIM:s.dim=p[0];break;
     case OP_SCENE_REGS:
         sPendingStamp=p[0];
         sPendingDisp3d=p[1];
@@ -3531,6 +3549,18 @@ void NitroPort_Gx3dTag(uint32_t tag)
     sTagGame=tag;
     if(sThreaded)enqueue(OP_TAG,&tag,1,0);
     else{s.tag=tag;s.tint=0;}
+}
+static uint32_t sDimGame;
+void NitroPort_Gx3dDim(uint32_t mul)
+{
+    initialize();
+    if(!NitroPort_GroundShadowsOn())mul=0;
+    if((mul&0xFFFFFFu)==0xFFFFFFu)mul=0;
+    else if(mul)mul=(mul&0xFFFFFFu)|0x80000000u;
+    if(mul==sDimGame)return;
+    sDimGame=mul;
+    if(sThreaded)enqueue(OP_DIM,&mul,1,0);
+    else s.dim=mul;
 }
 #define RECORD(type,words,count) do{if(sRecorder)sRecorder((type),(words),(count));}while(0)
 /* A decoded command: done here, or handed to the geometry thread. */

@@ -253,6 +253,9 @@ void NitroPort_ShadowPropStats(unsigned *props, unsigned *laid);
  * length as NitroPort_ShadowGroundCards lays the characters' along. */
 void NitroPort_SetSunNow(const NitroShadowSun *sun, float strength);
 int NitroPort_SunWayNow(int32_t way[3]);
+/* How strong the sun is now (4096 full, at midday; less at dawn and dusk),
+ * as the renderer's shadows are: 0 when NitroPort_SunWayNow is. */
+int32_t NitroPort_SunStrengthNow(void);
 
 #define NITRO_SHADOW_GROUND_CARD_MAX 96.0f   /* (6 tiles: past it, not a sprite) */
 typedef int (*NitroShadowFootRow)(void *ctx, uint32_t textureParam, uint32_t paletteBase, int s0, int s1,

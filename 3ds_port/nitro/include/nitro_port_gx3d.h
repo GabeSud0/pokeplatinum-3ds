@@ -574,6 +574,12 @@ void NitroPort_Gx3dClearStackError(void);
  * game's patch; port_shadow.c pairs them). Not recorded
  * (NitroPort_Gx3dSetRecorder). */
 void NitroPort_Gx3dTag(uint32_t tag);
+/* The colours of the polygons the game sends from here on darkened (0:
+ * as they are again), in the command stream's order: each vertex's lit
+ * colour times mul's bytes, red the lowest, in 255ths. For a character
+ * or a prop standing in a shadow (NitroPort_ShadeDimAt). Only with the sun
+ * shadows on. */
+void NitroPort_Gx3dDim(uint32_t mul);
 /* The marks' kinds: a field sprite's is its Billboard's address (even,
  * below NITRO_GX3D_TAG_PROP on a 3DS); a character's round shadow's, its
  * sprite's | 1; a small standing map prop's (a tree, a sign, a lamp post),

@@ -1028,6 +1028,7 @@ static volatile int sGroundShadows;
 static volatile int sSunRoofed;
 static volatile int32_t sSunWayNow[3];
 static volatile int sSunWaySet;
+static volatile int32_t sSunStrength;   /* (in 4096ths) */
 
 void NitroPort_SetSunNow(const NitroShadowSun *sun, float strength)
 {
@@ -1053,7 +1054,14 @@ void NitroPort_SetSunNow(const NitroShadowSun *sun, float strength)
     sSunWayNow[0] = (int32_t)floorf(cr * 256.0f + 0.5f) * 16;
     sSunWayNow[1] = (int32_t)floorf(ct * 256.0f + 0.5f) * 16;
     sSunWayNow[2] = (int32_t)floorf(stretch * 256.0f + 0.5f) * 16;
+    sSunStrength = (int32_t)floorf((strength > 1.0f ? 1.0f : strength) * 4096.0f + 0.5f);
     sSunWaySet = 1;
+}
+
+int32_t NitroPort_SunStrengthNow(void)
+{
+    int32_t way[3];
+    return NitroPort_SunWayNow(way) ? sSunStrength : 0;
 }
 
 int NitroPort_SunWayNow(int32_t way[3])

@@ -470,6 +470,49 @@ static void test_tags(void)
     NitroPort_Gx3dSetInterpolation(0);
     NitroPort_SetGroundShadows(0);
 }
+/* NitroPort_Gx3dDim: the colours of the polygons after it darkened (a
+ * character standing in a shadow), in the stream's order, the in-between
+ * scene's too; nothing with the sun shadows off. White, times 64, 255 and
+ * 128 255ths: red 8, green 31, blue 16 of 31. */
+static void dimmed_quads(int dx)
+{
+    const uint32_t opaque=(3u<<6)|(31u<<16);
+    quad_at(-4000+dx,opaque);
+    NitroPort_Gx3dDim(0x80FF40u);
+    quad_at(-1500+dx,opaque);
+    NitroPort_Gx3dDim(0);
+    quad_at(1000+dx,opaque);
+    swap_done();
+}
+static void test_dim(void)
+{
+    static const uint16_t want[6]={0x7FFF,0x7FFF,(16u<<10)|(31u<<5)|8u,(16u<<10)|(31u<<5)|8u,0x7FFF,0x7FFF};
+    const NitroGx3dScene *scene,*mid;
+    unsigned matched=0,polygons=0;
+    size_t i,k;
+    reset_geometry();
+    NitroPort_SetGroundShadows(1);
+    NitroPort_Gx3dSetInterpolation(1);
+    swap_done();
+    dimmed_quads(0);
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene && scene->count==6);
+    if(scene && scene->count==6)
+        for(i=0;i<6;i++)for(k=0;k<3;k++)CHECK((scene->triangles[i].v[k].color&0x7FFFu)==want[i]);
+    dimmed_quads(200);
+    mid=NitroPort_Gx3dMidScene(&matched,&polygons);
+    CHECK(mid && mid->count==6);
+    if(mid && mid->count==6)
+        for(i=0;i<6;i++)for(k=0;k<3;k++)CHECK((mid->triangles[i].v[k].color&0x7FFFu)==want[i]);
+    NitroPort_Gx3dSetInterpolation(0);
+    NitroPort_SetGroundShadows(0);
+    /* (off: as they are) */
+    dimmed_quads(0);
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene && scene->count==6);
+    if(scene && scene->count==6)
+        for(i=0;i<6;i++)for(k=0;k<3;k++)CHECK((scene->triangles[i].v[k].color&0x7FFFu)==0x7FFFu);
+}
 /* The marks only with the sun shadows on (NitroPort_SetGroundShadows): off,
  * nothing is marked or kept. With a mark set, the game's box tests pass
  * what's up to half a view beside the view (drawn there for its shadow);
@@ -3822,6 +3865,21 @@ static void test_shade_map(void)
     CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);        /* (past its top's reach) */
     CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);         /* (the sun's side) */
     CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+    /* (a character standing there darkened as a building in another's
+     * shadow is, by how strong the sun is; in the sun not at all) */
+    {
+        const NitroShadowSun sun = { 45.0f, 90.0f };
+        NitroPort_SetGroundShadows(1);
+        NitroPort_SetSunNow(&sun, 1.0f);
+        CHECK(NitroPort_ShadeDim(255) == (155u | 160u << 8 | 183u << 16));
+        CHECK(NitroPort_ShadeDimAt(at, at) == NitroPort_ShadeDim(255));
+        CHECK(NitroPort_ShadeDimAt(at - 6 * 4096, at) == 0);
+        NitroPort_SetSunNow(&sun, 0.5f);
+        CHECK(NitroPort_ShadeDim(255) == (205u | 207u << 8 | 219u << 16));
+        NitroPort_SetSunNow(NULL, 0.0f);
+        CHECK(NitroPort_ShadeDim(255) == 0);   /* (no sun) */
+        NitroPort_SetGroundShadows(0);
+    }
     /* (a tree turned round its middle: a trunk a unit across 4 up, its
      * leaves 6 units across from 4 to 12 up) */
     {
@@ -3914,6 +3972,7 @@ static void run_all(void)
     test_culling();
     test_shadow_triangles();
     test_tags();
+    test_dim();
     test_tag_rules();
     test_tagged_whole();
     test_sprite_texel_a_pixel();

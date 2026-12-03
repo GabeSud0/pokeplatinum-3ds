@@ -4,6 +4,7 @@
  */
 #include <nitro_port_shademap.h>
 #include <nitro_port_gx3d.h>
+#include <nitro_port_shadow.h>
 #include <nitro_port.h>
 #include <math.h>
 #include <stdlib.h>
@@ -897,10 +898,38 @@ const NitroGx3dPart *NitroPort_ShadeParts(uint32_t *count)
 
 unsigned NitroPort_ShadeAt(int32_t x, int32_t z)
 {
-    const int ix = (int)floorf(((float)x / 4096.0f - sShownOX) / STEP + 0.5f);
-    const int iz = (int)floorf(((float)z / 4096.0f - sShownOZ) / STEP + 0.5f);
-    if (sShown < 0 || ix < 0 || iz < 0 || ix >= N || iz >= N) return 0;
-    return sShownShade[iz * N + ix];
+    /* (between the four points round it, each by how near: walking across
+     * a shadow's edge, no step from one point to the next) */
+    const float fx = ((float)x / 4096.0f - sShownOX) / STEP, fz = ((float)z / 4096.0f - sShownOZ) / STEP;
+    const int ix = (int)floorf(fx), iz = (int)floorf(fz);
+    const float ax = fx - ix, az = fz - iz;
+    float v;
+    if (!sSun || sShown < 0 || ix < 0 || iz < 0 || ix + 1 >= N || iz + 1 >= N) return 0;
+    v = (sShownShade[iz * N + ix] * (1.0f - ax) + sShownShade[iz * N + ix + 1] * ax) * (1.0f - az) +
+        (sShownShade[(iz + 1) * N + ix] * (1.0f - ax) + sShownShade[(iz + 1) * N + ix + 1] * ax) * az;
+    return (unsigned)(v + 0.5f);
+}
+
+uint32_t NitroPort_ShadeDim(unsigned shade)
+{
+    /* (a full shadow's at midday, in 255ths: a building's walls' in
+     * another's shadow, NITRO_GX3D_TAG_WALLS_SHADED's) */
+    static const unsigned full[3] = { 155, 160, 183 };
+    const int32_t strength = NitroPort_SunStrengthNow();
+    uint32_t mul = 0;
+    unsigned k;
+    if (!shade || strength <= 0) return 0;
+    if (shade > 255) shade = 255;
+    for (k = 0; k < 3; k++) {
+        const unsigned dark = (unsigned)(((255u - full[k]) * (uint32_t)strength + 2048) / 4096) * shade / 255u;
+        mul |= (255u - dark) << (8 * k);
+    }
+    return mul;
+}
+
+uint32_t NitroPort_ShadeDimAt(int32_t x, int32_t z)
+{
+    return NitroPort_ShadeDim(NitroPort_ShadeAt(x, z));
 }
 
 void NitroPort_ShadeStats(unsigned *casters, unsigned *models, unsigned long *lines, unsigned *lists,

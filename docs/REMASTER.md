@@ -4406,8 +4406,19 @@ then the small props and the land's trees; houses and the scenery later.
     now reaches 24 units below its foot for ground lower down. The
     cliffs' faces aren't shaded (that's shade on the land's own polygons,
     not on the map), and a bridge's deck has one height for its place.
-    Next: being in a shadow (characters darkened by the map at their
-    feet); the sun moving on a little each frame; performance on a 3DS.
+    Next: being in a shadow.
+  - Step 4, being in a shadow (2026-12-03, look A of two previews, at
+    Floaroma's Pokémon Center and Celestic's trees): the field's people,
+    the follower and the effects drawn darker where they stand in a
+    building's shadow (a full one) or on the shade map's (by the shade at
+    their feet, from the four points round it, so no step crossing an
+    edge); a small prop by the shade just beside it on the sun's side,
+    its own lying on its foot. As much as a building in another's shadow
+    (0.61, 0.63 and 0.72 times its colour at midday), less as the sun is
+    weaker. The geometry multiplies the vertices' lit colours
+    (NitroPort_Gx3dDim), the in-between scenes' too, so both renderers
+    have it (patch 0153). Next: the sun moving on a little each frame;
+    performance on a 3DS.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The

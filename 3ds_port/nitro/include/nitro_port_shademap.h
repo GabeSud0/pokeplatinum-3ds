@@ -92,8 +92,16 @@ const uint32_t *NitroPort_ShadeList(uint32_t *words, int32_t origin[3]);
 struct NitroGx3dPart;
 const struct NitroGx3dPart *NitroPort_ShadeParts(uint32_t *count);
 
-/* The shade (0-255) at x, z (fx32) on the finished map, 0 off it. */
+/* The shade (0-255) at x, z (fx32) on the finished map, from the four
+ * points round it; 0 off it or with no sun. */
 unsigned NitroPort_ShadeAt(int32_t x, int32_t z);
+
+/* What a character or prop standing at x, z (fx32) is darkened by, for
+ * NitroPort_Gx3dDim: its colours times a byte a channel (red the lowest)
+ * in 255ths, by the shade there and the sun's strength; 0 in the sun. */
+uint32_t NitroPort_ShadeDimAt(int32_t x, int32_t z);
+/* The same for a shade (0-255) found another way (a building's shadow). */
+uint32_t NitroPort_ShadeDim(unsigned shade);
 
 /* For the log: casters kept, models (columns and trees), work done in all,
  * lists finished, quads in the last. */
