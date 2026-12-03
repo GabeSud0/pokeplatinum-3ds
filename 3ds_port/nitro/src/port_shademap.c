@@ -52,6 +52,8 @@ typedef struct ShadeCaster {
     float x, y, z;
     uint32_t seen;
     uint8_t stamped;
+    uint8_t begun;              /* (its shade begun: a tree's slices laid; row the next row of its box to do) */
+    int16_t row;
 } ShadeCaster;
 
 static ShadeModel sModels[MODELS];
@@ -87,6 +89,20 @@ static unsigned long sLines;
 static unsigned sListsMade, sQuads;
 
 static void grid_clear(int ground);
+static void list_stop(void);
+
+/* (floor and ceiling to an int without floorf and ceilf: library calls on a
+ * 3DS, and on a PC in 32 bits; the line's steps went 6 times faster) */
+static inline int ifloor(float v)
+{
+    const int i = (int)v;
+    return i - (v < (float)i);
+}
+static inline int iceil(float v)
+{
+    const int i = (int)v;
+    return i + (v > (float)i);
+}
 
 /* ---------------------------------------------------------------- models */
 
@@ -252,14 +268,103 @@ static int model_make(const void *key, const void *const *lists, const uint32_t 
 static void grid_clear(int ground)
 {
     unsigned i;
+    list_stop();
     memset(sShade, 0, sizeof(sShade));
     memset(sSub, 0, sizeof(sSub));
     if (ground)
         for (i = 0; i < N * N; i++) sHeight[i] = UNKNOWN_H;
     sMinX = sMinZ = N;
     sMaxX = sMaxZ = -1;
-    for (i = 0; i < sCasterCount; i++) sCasters[i].stamped = 0;
+    for (i = 0; i < sCasterCount; i++) sCasters[i].stamped = sCasters[i].begun = 0;
     sDirty = 1;
+}
+
+static int caster_box(const ShadeCaster *c, const ShadeModel *m, float dx, float dz, int box[4]);
+
+/* (the casters whose shade may fall in points x0..x1, z0..z1 worked out
+ * again: their shade only ever added, the same twice) */
+static void restamp_over(int x0, int z0, int x1, int z1)
+{
+    const float wx = (float)sWay[0] / 4096.0f, wz = (float)sWay[1] / 4096.0f, len = (float)sWay[2] / 4096.0f;
+    unsigned i;
+    int box[4];
+    for (i = 0; i < sCasterCount; i++) {
+        ShadeCaster *c = &sCasters[i];
+        if (!c->stamped && !c->begun) continue;
+        if (!caster_box(c, &sModels[c->model], wx * len, wz * len, box)) continue;
+        if (box[0] > x1 || box[2] < x0 || box[1] > z1 || box[3] < z0) continue;
+        c->stamped = c->begun = 0;
+    }
+    sDirty = 1;
+}
+
+/* (a caster gone, its map let go: its shade taken off where it fell, and
+ * the others' there again. First the whole map again, 2026-12-02) */
+static void caster_gone(const ShadeCaster *gone)
+{
+    const float wx = (float)sWay[0] / 4096.0f, wz = (float)sWay[1] / 4096.0f, len = (float)sWay[2] / 4096.0f;
+    int box[4], iz;
+    if (!caster_box(gone, &sModels[gone->model], wx * len, wz * len, box)) return;
+    list_stop();
+    for (iz = box[1]; iz <= box[3]; iz++) {
+        memset(&sShade[iz * N + box[0]], 0, (size_t)(box[2] - box[0] + 1));
+        memset(&sSub[(2 * iz) * SUB + 2 * box[0]], 0, (size_t)(2 * (box[2] - box[0] + 1)));
+        memset(&sSub[(2 * iz + 1) * SUB + 2 * box[0]], 0, (size_t)(2 * (box[2] - box[0] + 1)));
+    }
+    restamp_over(box[0], box[1], box[2], box[3]);
+}
+
+/* (the grid moved by mx, mz points, the player gone on: what it had kept
+ * where it still is, heights and shade; the casters whose shade may fall
+ * on the new edge worked out again. First everything again, 2026-12-02,
+ * a second or more with no shade at the edge after each 8 tiles) */
+static void grid_shift(int mx, int mz)
+{
+    const int keepX = N - abs(mx), keepZ = N - abs(mz);
+    int iz, k;
+    if (keepX <= 0 || keepZ <= 0) {
+        grid_clear(1);
+        return;
+    }
+    list_stop();
+    /* (rows from the side they move from, so none is overwritten before it's moved) */
+    for (k = 0; k < N; k++) {
+        const int z = mz >= 0 ? k : N - 1 - k, from = z + mz;
+        if (from < 0 || from >= N) {
+            memset(&sShade[z * N], 0, N);
+            for (iz = 0; iz < N; iz++) sHeight[z * N + iz] = UNKNOWN_H;
+            memset(&sSub[(2 * z) * SUB], 0, 2 * SUB);
+            continue;
+        }
+        {
+            const int dst = mx >= 0 ? 0 : -mx, src = mx >= 0 ? mx : 0, edge = mx >= 0 ? keepX : 0;
+            memmove(&sShade[z * N + dst], &sShade[from * N + src], (size_t)keepX);
+            memmove(&sHeight[z * N + dst], &sHeight[from * N + src], (size_t)keepX * sizeof(*sHeight));
+            memmove(&sSub[(2 * z) * SUB + 2 * dst], &sSub[(2 * from) * SUB + 2 * src], (size_t)(2 * keepX));
+            memmove(&sSub[(2 * z + 1) * SUB + 2 * dst], &sSub[(2 * from + 1) * SUB + 2 * src], (size_t)(2 * keepX));
+            memset(&sShade[z * N + edge], 0, (size_t)(N - keepX));
+            for (iz = 0; iz < N - keepX; iz++) sHeight[z * N + edge + iz] = UNKNOWN_H;
+            memset(&sSub[(2 * z) * SUB + 2 * edge], 0, (size_t)(2 * (N - keepX)));
+            memset(&sSub[(2 * z + 1) * SUB + 2 * edge], 0, (size_t)(2 * (N - keepX)));
+        }
+    }
+    /* (what's been touched, where it is now) */
+    sMinX -= mx;
+    sMaxX -= mx;
+    sMinZ -= mz;
+    sMaxZ -= mz;
+    if (sMinX < 0) sMinX = 0;
+    if (sMinZ < 0) sMinZ = 0;
+    if (sMaxX > N - 1) sMaxX = N - 1;
+    if (sMaxZ > N - 1) sMaxZ = N - 1;
+    /* (the new edge: a strip along x, one along z; a caster half done
+     * is done again) */
+    for (k = 0; k < (int)sCasterCount; k++)
+        if (sCasters[k].begun && !sCasters[k].stamped) sCasters[k].begun = 0;
+    if (mx > 0) restamp_over(keepX - 1, 0, N - 1, N - 1);
+    if (mx < 0) restamp_over(0, 0, -mx, N - 1);
+    if (mz > 0) restamp_over(0, keepZ - 1, N - 1, N - 1);
+    if (mz < 0) restamp_over(0, 0, N - 1, -mz);
 }
 
 /* (the ground's height at point (ix, iz), eighths; asked once) */
@@ -313,7 +418,7 @@ static int blocked(const ShadeModel *m, const ShadeCaster *c, float x, float y, 
     if (dt > 0.45f) dt = 0.45f;
     for (t = t0; t <= t1 + dt; t += dt) {
         const float lx = x - dx * t - c->x - m->x0, lz = z - dz * t - c->z - m->z0;
-        const int cx = (int)floorf(lx), cz = (int)floorf(lz);
+        const int cx = ifloor(lx), cz = ifloor(lz);
         int lo, hi;
         float ly;
         if (cx < 0 || cz < 0 || cx >= m->nx || cz >= m->nz) continue;
@@ -369,14 +474,23 @@ static int caster_box(const ShadeCaster *c, const ShadeModel *m, float dx, float
 }
 
 /* (a model's shade: a line towards the sun from each of the four places
- * round each point that isn't shaded yet; the work done, in lines' steps) */
+ * round each point that isn't shaded yet; the work done, in lines' steps.
+ * A row of its box at a time from c->row, up to budget: c->stamped once
+ * the last is done) */
 static unsigned stamp_lines(ShadeCaster *c, const ShadeModel *m, float dx, float dz, NitroShadeHeight height,
-                            void *ctx)
+                            void *ctx, unsigned budget)
 {
     int box[4], ix, iz;
     unsigned work = 0, s;
-    if (!caster_box(c, m, dx, dz, box)) return 0;
-    for (iz = box[1]; iz <= box[3]; iz++)
+    if (!caster_box(c, m, dx, dz, box)) {
+        c->stamped = 1;
+        return 0;
+    }
+    if (!c->begun) {
+        c->begun = 1;
+        c->row = (int16_t)box[1];
+    }
+    for (iz = c->row; iz <= box[3] && work < budget; iz++) {
         for (ix = box[0]; ix <= box[2]; ix++) {
             const float h = point_height(ix, iz, c->y, height, ctx) / 8.0f;
             const float px = sOriginX + ix * STEP, pz = sOriginZ + iz * STEP;
@@ -388,8 +502,11 @@ static unsigned stamp_lines(ShadeCaster *c, const ShadeModel *m, float dx, float
                 work += 8u;
             }
         }
-    shade_points(box[0], box[1], box[2], box[3], c->y, height, ctx);
-    return work;
+        shade_points(box[0], iz, box[2], iz, c->y, height, ctx);
+    }
+    c->row = (int16_t)iz;
+    if (iz > box[3]) c->stamped = 1;
+    return work + 1u;
 }
 
 /* (a disc of the four places round each point, at x, z of radius r, all
@@ -398,14 +515,14 @@ static unsigned stamp_lines(ShadeCaster *c, const ShadeModel *m, float dx, float
 static unsigned disc(float x, float z, float r, int y)
 {
     const float bx = (float)sOriginX - STEP * 0.25f, bz = (float)sOriginZ - STEP * 0.25f;   /* (place 0's) */
-    int sz0 = (int)ceilf(z - r - bz), sz1 = (int)floorf(z + r - bz), sz;
+    int sz0 = iceil(z - r - bz), sz1 = ifloor(z + r - bz), sz;
     if (sz0 < 0) sz0 = 0;
     if (sz1 > SUB - 1) sz1 = SUB - 1;
     for (sz = sz0; sz <= sz1; sz++) {
         const float dz = bz + (float)sz - z, half = sqrtf(r * r - dz * dz > 0.0f ? r * r - dz * dz : 0.0f);
         const int16_t *ground = &sHeight[(sz >> 1) * N];
         uint8_t *row = &sSub[sz * SUB];
-        int sx0 = (int)ceilf(x - half - bx), sx1 = (int)floorf(x + half - bx), sx;
+        int sx0 = iceil(x - half - bx), sx1 = ifloor(x + half - bx), sx;
         if (sx0 < 0) sx0 = 0;
         if (sx1 > SUB - 1) sx1 = SUB - 1;
         for (sx = sx0; sx <= sx1; sx++)
@@ -418,16 +535,34 @@ static unsigned disc(float x, float z, float r, int y)
  * the line from it towards the sun through any of its slices) */
 static int solid_over(const ShadeCaster *c, const ShadeModel *m, float dx, float dz, float x, float z, float g)
 {
-    int k, h;
-    for (k = 0; k < m->steps; k++) {
+    /* (the line's way across the ground from the tree's middle: a - d t,
+     * t the height climbed. Only the slices where it's within the tree's
+     * widest reach (-x0, rounded up) are looked at: those heights round
+     * where it passes nearest the middle, none if never that near) */
+    const float ax = x - c->x, az = z - c->z, dd = dx * dx + dz * dz, rmax = -m->x0;
+    const float base = c->y - g;   /* (slice k's height above the place: base + (k + 0.25 + 0.5 h) step) */
+    int k, h, k0 = 0, k1 = m->steps - 1;
+    if (dd > 1e-6f) {
+        const float ad = ax * dx + az * dz, tmid = ad / dd, near2 = ax * ax + az * az - ad * tmid;
+        float span;
+        if (near2 > rmax * rmax) return 0;
+        span = sqrtf((rmax * rmax - near2) / dd);
+        k0 = ifloor((tmid - span - base) / m->stepHeight - 0.75f);
+        k1 = iceil((tmid + span - base) / m->stepHeight);
+        if (k0 < 0) k0 = 0;
+        if (k1 > m->steps - 1) k1 = m->steps - 1;
+    } else if (ax * ax + az * az > rmax * rmax) {
+        return 0;
+    }
+    for (k = k0; k <= k1; k++) {
         const float r = m->radius[k];
         if (r <= 0.0f) continue;
         for (h = 0; h < 2; h++) {
-            const float t = c->y + ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight - g;
+            const float t = base + ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight;
             float qx, qz;
             if (t < 0.0f) continue;
-            qx = x - dx * t - c->x;
-            qz = z - dz * t - c->z;
+            qx = ax - dx * t;
+            qz = az - dz * t;
             if (qx * qx + qz * qz <= r * r) return 1;
         }
     }
@@ -440,23 +575,45 @@ static int solid_over(const ShadeCaster *c, const ShadeModel *m, float dx, float
  * 3), each place's own line towards the sun through the slices. The work:
  * the rows, the points, and the places worked out alone) */
 static unsigned stamp_solid(ShadeCaster *c, const ShadeModel *m, float dx, float dz, NitroShadeHeight height,
-                            void *ctx)
+                            void *ctx, unsigned budget)
 {
-    int box[4], k, h, ix, iz;
-    const int foot = (int)lroundf(c->y * 8.0f);
+    int box[4], k, h, ix, iz, foot = (int)lroundf(c->y * 8.0f);
+    float lift = 0.0f;
     unsigned work = 0, s;
-    if (!caster_box(c, m, dx, dz, box)) return 0;
-    for (iz = box[1]; iz <= box[3]; iz++)
-        for (ix = box[0]; ix <= box[2]; ix++) point_height(ix, iz, c->y, height, ctx);
-    for (k = 0; k < m->steps; k++) {
-        const float r = m->radius[k];
-        if (r <= 0.0f) continue;
-        for (h = 0; h < 2; h++) {
-            const float up = ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight;
-            work += disc(c->x + dx * up, c->z + dz * up, r, foot);
+    if (!caster_box(c, m, dx, dz, box)) {
+        c->stamped = 1;
+        return 0;
+    }
+    if (!c->begun) {
+        for (iz = box[1]; iz <= box[3]; iz++)
+            for (ix = box[0]; ix <= box[2]; ix++) point_height(ix, iz, c->y, height, ctx);
+        work += (unsigned)((box[2] - box[0] + 1) * (box[3] - box[1] + 1));
+    }
+    /* (the slices laid on the ground under its foot, as high as it is
+     * there: a land tree's foot is most of a unit above the collision's
+     * ground, and laid at the foot's own height no place matched, each one
+     * worked out alone, 2026-12-03) */
+    {
+        const int fx = (int)lroundf((c->x - sOriginX) / STEP), fz = (int)lroundf((c->z - sOriginZ) / STEP);
+        if (fx >= 0 && fz >= 0 && fx < N && fz < N && sHeight[fz * N + fx] != UNKNOWN_H &&
+            sHeight[fz * N + fx] <= foot && foot - sHeight[fz * N + fx] <= 16) {
+            lift = (float)(foot - sHeight[fz * N + fx]) / 8.0f;
+            foot = sHeight[fz * N + fx];
         }
     }
-    for (iz = box[1]; iz <= box[3]; iz++)
+    if (!c->begun) {
+        for (k = 0; k < m->steps; k++) {
+            const float r = m->radius[k];
+            if (r <= 0.0f) continue;
+            for (h = 0; h < 2; h++) {
+                const float up = ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight + lift;
+                work += disc(c->x + dx * up, c->z + dz * up, r, foot);
+            }
+        }
+        c->begun = 1;
+        c->row = (int16_t)box[1];
+    }
+    for (iz = c->row; iz <= box[3] && work < budget; iz++) {
         for (ix = box[0]; ix <= box[2]; ix++) {
             const int16_t g = sHeight[iz * N + ix];
             if (g == UNKNOWN_H || (g - foot <= 4 && foot - g <= 4)) continue;
@@ -469,18 +626,21 @@ static unsigned stamp_solid(ShadeCaster *c, const ShadeModel *m, float dx, float
                 work += 8u;
             }
         }
-    shade_points(box[0], box[1], box[2], box[3], c->y, height, ctx);
-    return work + (unsigned)((box[2] - box[0] + 1) * (box[3] - box[1] + 1));
+        shade_points(box[0], iz, box[2], iz, c->y, height, ctx);
+    }
+    c->row = (int16_t)iz;
+    if (iz > box[3]) c->stamped = 1;
+    return work + 1u;
 }
 
-/* (a caster's shade into the grid; the work done) */
-static unsigned stamp(ShadeCaster *c, NitroShadeHeight height, void *ctx)
+/* (a caster's shade into the grid, up to about budget work: the work
+ * done, c->stamped once it's all done) */
+static unsigned stamp(ShadeCaster *c, NitroShadeHeight height, void *ctx, unsigned budget)
 {
     const ShadeModel *m = &sModels[c->model];
     const float wx = (float)sWay[0] / 4096.0f, wz = (float)sWay[1] / 4096.0f, len = (float)sWay[2] / 4096.0f;
-    c->stamped = 1;
-    return m->radius ? stamp_solid(c, m, wx * len, wz * len, height, ctx)
-                     : stamp_lines(c, m, wx * len, wz * len, height, ctx);
+    return m->radius ? stamp_solid(c, m, wx * len, wz * len, height, ctx, budget)
+                     : stamp_lines(c, m, wx * len, wz * len, height, ctx, budget);
 }
 
 /* ---------------------------------------------------------------- the list */
@@ -643,26 +803,62 @@ static unsigned list_block(ListOut *o, int x0, int z0, int x1, int z1)
 }
 
 /* (the list in blocks of BLOCK cells a side, each a part with its box: the
- * game sends those the view may see, NitroPort_Gx3dSendParts) */
-static void list_make(void)
+ * game sends those the view may see, NitroPort_Gx3dSendParts. Made a few
+ * blocks a frame, nothing stamped meanwhile (list_stop: the grid changed
+ * under it, made again); the last one drawn till it's done) */
+static struct {
+    int active, slot, bx, bz;
+    ListOut o;
+    unsigned quads, parts;
+} sBuild;
+
+static void list_stop(void)
 {
-    const int slot = sShown == 0 ? 1 : 0;
-    ListOut o = { sLists[slot], 0, LIST_WORDS - 8u, 0 };
-    int bx, bz;
-    unsigned quads = 0, parts = 0;
+    sBuild.active = 0;
+}
+
+static void list_start(void)
+{
+    sBuild.active = 1;
+    sBuild.slot = sShown == 0 ? 1 : 0;
+    sBuild.o.w = sLists[sBuild.slot];
+    sBuild.o.n = 0;
+    sBuild.o.cap = LIST_WORDS - 8u;
+    sBuild.o.full = 0;
+    sBuild.quads = sBuild.parts = 0;
+    sBuild.bz = sMinZ / BLOCK * BLOCK;
+    sBuild.bx = sMinX / BLOCK * BLOCK;
     memset(sTaken, 0, sizeof(sTaken));
-    for (bz = sMinZ / BLOCK * BLOCK; bz < sMaxZ && bz < N - 1; bz += BLOCK)
-        for (bx = sMinX / BLOCK * BLOCK; bx < sMaxX && bx < N - 1; bx += BLOCK) {
+    sDirty = 0;
+}
+
+/* (up to budget work, a block 128: 1 once the list is done and shown) */
+static int list_more(unsigned budget)
+{
+    ListOut *o = &sBuild.o;
+    const int slot = sBuild.slot;
+    unsigned used = 0;
+    while (sBuild.bz < sMaxZ && sBuild.bz < N - 1) {
+        const int bx = sBuild.bx, bz = sBuild.bz;
+        if (used >= budget) return 0;
+        used += BLOCK * BLOCK / 8;
+        sBuild.bx += BLOCK;
+        if (sBuild.bx >= sMaxX || sBuild.bx >= N - 1) {
+            sBuild.bx = sMinX / BLOCK * BLOCK;
+            sBuild.bz += BLOCK;
+        }
+        if (bx >= sMaxX || bx >= N - 1) continue;
+        {
             const int x0 = bx < sMinX ? sMinX : bx, z0 = bz < sMinZ ? sMinZ : bz;
             int x1 = bx + BLOCK - 1, z1 = bz + BLOCK - 1, ix, iz;
-            const uint32_t at = o.n;
+            const uint32_t at = o->n;
             int16_t lo = INT16_MAX, hi = INT16_MIN;
             if (x1 > sMaxX - 1) x1 = sMaxX - 1;
             if (x1 > N - 2) x1 = N - 2;
             if (z1 > sMaxZ - 1) z1 = sMaxZ - 1;
             if (z1 > N - 2) z1 = N - 2;
-            quads += list_block(&o, x0, z0, x1, z1);
-            if (o.n == at || o.full || parts >= PARTS) continue;
+            sBuild.quads += list_block(o, x0, z0, x1, z1);
+            if (o->n == at || o->full || sBuild.parts >= PARTS) continue;
             for (iz = z0; iz <= z1 + 1; iz++)
                 for (ix = x0; ix <= x1 + 1; ix++) {
                     const int16_t h = sHeight[iz * N + ix];
@@ -670,18 +866,19 @@ static void list_make(void)
                     if (h < lo) lo = h;
                     if (h > hi) hi = h;
                 }
-            sParts[slot][parts].at = at;
-            sParts[slot][parts].words = o.n - at;
-            sParts[slot][parts].lo[0] = (int32_t)(x0 * STEP * 8.0f) - 1;
-            sParts[slot][parts].lo[1] = lo + (int32_t)(LIFT * 8.0f);
-            sParts[slot][parts].lo[2] = (int32_t)(z0 * STEP * 8.0f) - 1;
-            sParts[slot][parts].hi[0] = (int32_t)((x1 + 1) * STEP * 8.0f) + 1;
-            sParts[slot][parts].hi[1] = hi + (int32_t)(LIFT * 8.0f);
-            sParts[slot][parts].hi[2] = (int32_t)((z1 + 1) * STEP * 8.0f) + 1;
-            parts++;
+            sParts[slot][sBuild.parts].at = at;
+            sParts[slot][sBuild.parts].words = o->n - at;
+            sParts[slot][sBuild.parts].lo[0] = (int32_t)(x0 * STEP * 8.0f) - 1;
+            sParts[slot][sBuild.parts].lo[1] = lo + (int32_t)(LIFT * 8.0f);
+            sParts[slot][sBuild.parts].lo[2] = (int32_t)(z0 * STEP * 8.0f) - 1;
+            sParts[slot][sBuild.parts].hi[0] = (int32_t)((x1 + 1) * STEP * 8.0f) + 1;
+            sParts[slot][sBuild.parts].hi[1] = hi + (int32_t)(LIFT * 8.0f);
+            sParts[slot][sBuild.parts].hi[2] = (int32_t)((z1 + 1) * STEP * 8.0f) + 1;
+            sBuild.parts++;
         }
-    sPartCount[slot] = o.full ? 0u : parts;
-    sListWords[slot] = o.full ? 0u : o.n;
+    }
+    sPartCount[slot] = o->full ? 0u : sBuild.parts;
+    sListWords[slot] = o->full ? 0u : o->n;
     sListOriginX[slot] = sOriginX;
     sListOriginZ[slot] = sOriginZ;
     sShown = slot;
@@ -689,8 +886,9 @@ static void list_make(void)
     sShownOX = sOriginX;
     sShownOZ = sOriginZ;
     sListsMade++;
-    sQuads = quads;
-    sDirty = 0;
+    sQuads = sBuild.quads;
+    sBuild.active = 0;
+    return 1;
 }
 
 /* ---------------------------------------------------------------- frames */
@@ -706,6 +904,7 @@ void NitroPort_ShadeReset(void)
     sHaveWay = 0;
     sShown = -1;
     sDirty = 0;
+    list_stop();
 }
 
 void NitroPort_ShadeFrame(int32_t x, int32_t z, const int32_t *way)
@@ -726,21 +925,30 @@ void NitroPort_ShadeFrame(int32_t x, int32_t z, const int32_t *way)
         sHaveWay = 1;
         if (sHaveOrigin) grid_clear(0);
     }
-    /* (the player far from the grid's middle: the grid moves, everything again) */
+    /* (the player far from the grid's middle: the grid moves, what it
+     * had kept moved with it) */
     if (!sHaveOrigin || fabsf(px - (sOriginX + half)) > RECENTRE_TILES * 16 ||
         fabsf(pz - (sOriginZ + half)) > RECENTRE_TILES * 16) {
-        sOriginX = (int)floorf(px / 16.0f) * 16 - half;
-        sOriginZ = (int)floorf(pz / 16.0f) * 16 - half;
-        sHaveOrigin = 1;
-        grid_clear(1);
+        const int ox = (int)floorf(px / 16.0f) * 16 - half, oz = (int)floorf(pz / 16.0f) * 16 - half;
+        if (sHaveOrigin) {
+            const int mx = (int)((ox - sOriginX) / STEP), mz = (int)((oz - sOriginZ) / STEP);
+            sOriginX = ox;
+            sOriginZ = oz;
+            grid_shift(mx, mz);
+        } else {
+            sOriginX = ox;
+            sOriginZ = oz;
+            sHaveOrigin = 1;
+            grid_clear(1);
+        }
     }
     /* (casters gone: their map let go) */
     for (i = 0; i < sCasterCount;) {
         if (sFrame - sCasters[i].seen > CASTER_GONE) {
-            const int was = sCasters[i].stamped;
+            const ShadeCaster gone = sCasters[i];
             sCasters[i] = sCasters[--sCasterCount];
             sCastersMoved = 1;
-            if (was) grid_clear(0);
+            if (gone.stamped || gone.begun) caster_gone(&gone);
         } else {
             i++;
         }
@@ -791,6 +999,7 @@ static int caster_seen(int model, float x, float y, float z)
     sCasters[sCasterCount].z = z;
     sCasters[sCasterCount].seen = sFrame;
     sCasters[sCasterCount].stamped = 0;
+    sCasters[sCasterCount].begun = 0;
     sCasterCount++;
     sCasterHash[h] = (int16_t)sCasterCount;
     return 1;
@@ -855,17 +1064,21 @@ int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
 {
     unsigned i, used = 0, pending = 0;
     if (!sSun || !sHaveOrigin) return 0;
+    if (sBuild.active) goto list;
     for (i = 0; i < sCasterCount; i++) {
         if (sCasters[i].stamped) continue;
         if (used >= budget) {
             pending++;
             continue;
         }
-        used += stamp(&sCasters[i], height, ctx);
+        used += stamp(&sCasters[i], height, ctx, budget - used);
+        if (!sCasters[i].stamped) pending++;
     }
     sLines += used;
     if (pending || !sDirty) return 0;
-    list_make();
+    list_start();
+list:
+    if (!list_more(used < budget ? budget - used : 0)) return 0;
     NitroPort_Log("[shade] the shade map: %u casters, %u models, %lu work in all, list %u (%u quads, %u words)",
                   sCasterCount, sModelCount, sLines, sListsMade, sQuads, sListWords[sShown]);
     return 1;
@@ -901,7 +1114,7 @@ unsigned NitroPort_ShadeAt(int32_t x, int32_t z)
     /* (between the four points round it, each by how near: walking across
      * a shadow's edge, no step from one point to the next) */
     const float fx = ((float)x / 4096.0f - sShownOX) / STEP, fz = ((float)z / 4096.0f - sShownOZ) / STEP;
-    const int ix = (int)floorf(fx), iz = (int)floorf(fz);
+    const int ix = ifloor(fx), iz = ifloor(fz);
     const float ax = fx - ix, az = fz - iz;
     float v;
     if (!sSun || sShown < 0 || ix < 0 || iz < 0 || ix + 1 >= N || iz + 1 >= N) return 0;

@@ -23,10 +23,14 @@
  *   foot's height, and the places inside it shaded: much less work than
  *   a line from each place, a forest being hundreds of trees.
  *
- * Worked out when something changes (a caster comes or goes, the sun moves
- * on, the player walks away from the grid's middle), a little each frame
- * (NitroPort_ShadeWork's budget); until it's done the last finished map
- * stays drawn. The finished map is a display list (NitroPort_ShadeList):
+ * Worked out when something changes, a little each frame
+ * (NitroPort_ShadeWork's budget, a caster a row of its reach at a time,
+ * the list a few blocks at a time); until it's done the last finished map
+ * stays drawn. The sun moving on: every caster again (the ground's heights
+ * kept). The player walking away from the grid's middle: the grid moves
+ * with what it had, and only the casters reaching its new edge are done.
+ * A caster gone: its shade taken off where it fell, and the others there
+ * done again (2026-12-03, step 5; first each of these the whole map). The finished map is a display list (NitroPort_ShadeList):
  * the flat stretches alike as rectangles, the rest strips of quads over
  * the shaded points, laid on the ground's heights, each corner's grey its
  * shade, in blocks the game sends only when the view may see them
@@ -77,8 +81,9 @@ int NitroPort_ShadeSolid(uint32_t check, const uint8_t *radius, unsigned steps, 
                          int32_t scale);
 
 /* Work on the map: up to about budget work (a line from a place towards
- * the sun 8, a row of a tree's slice 1, a point 1). height: the ground's.
- * 1 when a new list is finished this call. */
+ * the sun 8, a row of a tree's slice 1, a point 1, a block of the list
+ * 128; at least a row of a caster's reach). height: the ground's. 1 when a
+ * new list is finished this call. */
 int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget);
 
 /* The list to draw (NULL: none), in words; drawn translated to origin

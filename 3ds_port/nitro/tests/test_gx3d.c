@@ -3865,6 +3865,57 @@ static void test_shade_map(void)
     CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);        /* (past its top's reach) */
     CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);         /* (the sun's side) */
     CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+    /* (the player gone on 9 tiles: the grid moves, what it had kept moved
+     * with it; the same shade where it was) */
+    {
+        const int32_t far = at + 9 * 16 * 4096;
+        NitroPort_ShadeFrame(far, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        CHECK(NitroPort_ShadeAt(at, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);
+        CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+        CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 20 * 4096, at) == 0);
+    }
+    /* (a little work a frame: a caster done a row of its box at a time,
+     * the same shade in the end) */
+    {
+        int frames = 0;
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        while (frames < 1000 && !NitroPort_ShadeWork(shade_ground, NULL, 50)) frames++;
+        CHECK(frames > 3 && frames < 1000);
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0 && NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+    }
+    /* (a caster gone, its map let go: its shade taken off, the other's
+     * where they met kept) */
+    {
+        const int32_t other = at + 40 * 4096;
+        int f;
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, other, 0, at, 4096, 4096, 4096));
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        CHECK(NitroPort_ShadeAt(other + 4 * 4096, at) == 255);
+        for (f = 0; f < 70; f++) {
+            NitroPort_ShadeFrame(at, at, way);
+            CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+            NitroPort_ShadeWork(shade_ground, NULL, 100000);
+        }
+        CHECK(NitroPort_ShadeAt(other + 4 * 4096, at) == 0);
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+    }
     /* (a character standing there darkened as a building in another's
      * shadow is, by how strong the sun is; in the sun not at all) */
     {

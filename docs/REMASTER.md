@@ -4417,8 +4417,20 @@ then the small props and the land's trees; houses and the scenery later.
     (0.61, 0.63 and 0.72 times its colour at midday), less as the sun is
     weaker. The geometry multiplies the vertices' lit colours
     (NitroPort_Gx3dDim), the in-between scenes' too, so both renderers
-    have it (patch 0153). Next: the sun moving on a little each frame;
-    performance on a 3DS.
+    have it (patch 0153). Next: the work spread over the frames.
+  - Step 5, the work spread over the frames (2026-12-03, no change to the
+    picture: the same renders before and after): a caster's shade is
+    worked out a row of its reach at a time and the list a few blocks at
+    a time, within the frame's budget; the grid moves with what it had
+    when the player walks on (only the casters reaching its new edge done
+    again) and a caster gone takes only its own shade off. A land tree's
+    slices are laid on the ground under its foot (most of a unit below it:
+    laid at the foot's own height no place matched and every place was
+    worked out alone, four times the work), and floorf and ceilf (library
+    calls) are out of the inner loops. Pastoria's 612 trees: 40 ms in all
+    on a PC (was 110), the longest frame 0.7 ms (was 15, one of the big
+    props at once; the list was another 1 ms at once). Faster than 1x the
+    work is only done in the frames shown. Next: performance on a 3DS.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The
