@@ -3763,6 +3763,13 @@ static int shade_ground(void *ctx, int32_t hint, int32_t x, int32_t z, int32_t *
     *y = 0;
     return 1;
 }
+/* (a ledge: the ground 8 units lower past x = *ctx) */
+static int shade_ledge(void *ctx, int32_t hint, int32_t x, int32_t z, int32_t *y)
+{
+    (void)hint; (void)z;
+    *y = x > *(const int32_t *)ctx ? -8 * 4096 : 0;
+    return 1;
+}
 static uint32_t box_list(uint32_t *w, int32_t top)
 {
     /* (x and z -1..1 in the list's units, 4096 to one: -2..2 world units
@@ -3837,6 +3844,18 @@ static void test_shade_map(void)
         CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);       /* (past its top's reach) */
         CHECK(NitroPort_ShadeAt(at - 8 * 4096, at) == 0);        /* (the sun's side) */
         CHECK(NitroPort_ShadeAt(at + 8 * 4096, at + 9 * 4096) == 0);
+        /* (past a ledge 8 units down its shade falls 8 further on) */
+        {
+            const int32_t edge = at + 10 * 4096;
+            NitroPort_ShadeReset();
+            NitroPort_ShadeFrame(at, at, way);
+            CHECK(NitroPort_ShadeSolid(1234u, radius, 16, at, 0, at, 4096));
+            for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ledge, (void *)&edge, 100000); i++) {
+            }
+            CHECK(NitroPort_ShadeAt(at + 8 * 4096, at) == 255);   /* (still on its own ground) */
+            CHECK(NitroPort_ShadeAt(at + 18 * 4096, at) == 255);  /* (below: further on) */
+            CHECK(NitroPort_ShadeAt(at + 30 * 4096, at) == 0);    /* (past its top's reach from there) */
+        }
     }
     /* (no sun: nothing drawn) */
     NitroPort_ShadeFrame(at, at, NULL);

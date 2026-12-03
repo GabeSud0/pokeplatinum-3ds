@@ -27,6 +27,9 @@
 #define RECENTRE_TILES 8
 /* (how far above the ground the shade is laid, world units) */
 #define LIFT 1.0f
+/* (how much lower than its foot a caster's shade is looked for: a ledge's
+ * or a step's drop, world units) */
+#define DROP 24.0f
 /* (corners of a quad further apart in height than this: not one ground) */
 #define STEP_HEIGHT 3.0f
 
@@ -348,7 +351,7 @@ static void shade_points(int ix0, int iz0, int ix1, int iz1, float hint, NitroSh
  * corners. 0 if none of it is on the grid) */
 static int caster_box(const ShadeCaster *c, const ShadeModel *m, float dx, float dz, int box[4])
 {
-    const float reach = m->top + 1.0f;
+    const float reach = m->top + 1.0f + DROP;
     float bx0 = c->x + m->x0, bz0 = c->z + m->z0, bx1 = bx0 + m->nx, bz1 = bz0 + m->nz;
     const float ex = dx * reach, ez = dz * reach;
     if (ex < 0) bx0 += ex; else bx1 += ex;
@@ -389,8 +392,9 @@ static unsigned stamp_lines(ShadeCaster *c, const ShadeModel *m, float dx, float
 }
 
 /* (a disc of the four places round each point, at x, z of radius r, all
- * world units, shaded; the rows) */
-static unsigned disc(float x, float z, float r)
+ * world units, shaded where the ground is at y (eighths, within half a
+ * unit); the rows) */
+static unsigned disc(float x, float z, float r, int y)
 {
     const float bx = (float)sOriginX - STEP * 0.25f, bz = (float)sOriginZ - STEP * 0.25f;   /* (place 0's) */
     int sz0 = (int)ceilf(z - r - bz), sz1 = (int)floorf(z + r - bz), sz;
@@ -398,31 +402,72 @@ static unsigned disc(float x, float z, float r)
     if (sz1 > SUB - 1) sz1 = SUB - 1;
     for (sz = sz0; sz <= sz1; sz++) {
         const float dz = bz + (float)sz - z, half = sqrtf(r * r - dz * dz > 0.0f ? r * r - dz * dz : 0.0f);
-        int sx0 = (int)ceilf(x - half - bx), sx1 = (int)floorf(x + half - bx);
+        const int16_t *ground = &sHeight[(sz >> 1) * N];
+        uint8_t *row = &sSub[sz * SUB];
+        int sx0 = (int)ceilf(x - half - bx), sx1 = (int)floorf(x + half - bx), sx;
         if (sx0 < 0) sx0 = 0;
         if (sx1 > SUB - 1) sx1 = SUB - 1;
-        if (sx0 <= sx1) memset(&sSub[sz * SUB + sx0], 1, (size_t)(sx1 - sx0 + 1));
+        for (sx = sx0; sx <= sx1; sx++)
+            if (ground[sx >> 1] - y <= 4 && y - ground[sx >> 1] <= 4) row[sx] = 1;
     }
     return sz1 >= sz0 ? (unsigned)(sz1 - sz0 + 1) : 0u;
 }
 
+/* (whether a tree shades the place at x, z on ground g high, world units:
+ * the line from it towards the sun through any of its slices) */
+static int solid_over(const ShadeCaster *c, const ShadeModel *m, float dx, float dz, float x, float z, float g)
+{
+    int k, h;
+    for (k = 0; k < m->steps; k++) {
+        const float r = m->radius[k];
+        if (r <= 0.0f) continue;
+        for (h = 0; h < 2; h++) {
+            const float t = c->y + ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight - g;
+            float qx, qz;
+            if (t < 0.0f) continue;
+            qx = x - dx * t - c->x;
+            qz = z - dz * t - c->z;
+            if (qx * qx + qz * qz <= r * r) return 1;
+        }
+    }
+    return 0;
+}
+
 /* (a tree's shade: each unit up its round slice, laid along the light
- * where the ground's at its foot's height, half a unit apart; the rows
- * done and the points) */
+ * onto the ground at its foot's height, half a unit apart; where the
+ * ground is higher or lower (a ledge, a step, a slope; 2026-12-03, step
+ * 3), each place's own line towards the sun through the slices. The work:
+ * the rows, the points, and the places worked out alone) */
 static unsigned stamp_solid(ShadeCaster *c, const ShadeModel *m, float dx, float dz, NitroShadeHeight height,
                             void *ctx)
 {
-    int box[4], k, h;
-    unsigned work = 0;
+    int box[4], k, h, ix, iz;
+    const int foot = (int)lroundf(c->y * 8.0f);
+    unsigned work = 0, s;
     if (!caster_box(c, m, dx, dz, box)) return 0;
+    for (iz = box[1]; iz <= box[3]; iz++)
+        for (ix = box[0]; ix <= box[2]; ix++) point_height(ix, iz, c->y, height, ctx);
     for (k = 0; k < m->steps; k++) {
         const float r = m->radius[k];
         if (r <= 0.0f) continue;
         for (h = 0; h < 2; h++) {
             const float up = ((float)k + 0.25f + 0.5f * (float)h) * m->stepHeight;
-            work += disc(c->x + dx * up, c->z + dz * up, r);
+            work += disc(c->x + dx * up, c->z + dz * up, r, foot);
         }
     }
+    for (iz = box[1]; iz <= box[3]; iz++)
+        for (ix = box[0]; ix <= box[2]; ix++) {
+            const int16_t g = sHeight[iz * N + ix];
+            if (g == UNKNOWN_H || (g - foot <= 4 && foot - g <= 4)) continue;
+            for (s = 0; s < 4u; s++) {
+                uint8_t *sub = &sSub[(2 * iz + (s >> 1)) * SUB + 2 * ix + (s & 1u)];
+                const float ox = (s & 1u ? 0.25f : -0.25f) * STEP, oz = (s & 2u ? 0.25f : -0.25f) * STEP;
+                if (*sub) continue;
+                *sub = (uint8_t)solid_over(c, m, dx, dz, sOriginX + ix * STEP + ox, sOriginZ + iz * STEP + oz,
+                                           (float)g / 8.0f);
+                work += 8u;
+            }
+        }
     shade_points(box[0], box[1], box[2], box[3], c->y, height, ctx);
     return work + (unsigned)((box[2] - box[0] + 1) * (box[3] - box[1] + 1));
 }

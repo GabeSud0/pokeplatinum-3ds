@@ -4396,9 +4396,18 @@ then the small props and the land's trees; houses and the scenery later.
     at a high sun is 105,000). The ground's heights are kept as the sun
     moves on. Still slow with hundreds of trees (a whole map again after
     a recentre or a caster gone, up to 6,000 work a frame): steps 5 and 6.
-    Next: the ground's steps and ledges; being in a shadow (characters
-    darkened by the map at their feet); the sun moving on a little each
-    frame; performance on a 3DS.
+    Next: the ground's steps and ledges.
+  - Step 3, the ground's steps and ledges (2026-12-03, as previewed at
+    Floaroma Town's south stairs): a tree's round slices are laid only
+    where the ground is within half a unit of its foot; a place higher or
+    lower (a step down, a ledge, a stair) instead follows its own line
+    towards the sun through the tree's slices, so the shadow falls on the
+    step where it lands rather than at the foot's height. A caster's box
+    now reaches 24 units below its foot for ground lower down. The
+    cliffs' faces aren't shaded (that's shade on the land's own polygons,
+    not on the map), and a bridge's deck has one height for its place.
+    Next: being in a shadow (characters darkened by the map at their
+    feet); the sun moving on a little each frame; performance on a 3DS.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The
