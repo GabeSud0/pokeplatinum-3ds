@@ -434,7 +434,7 @@ static void ground_shadows(const NitroGx3dGpuVertex *verts, const NitroGx3dBatch
             uint32_t tag = batch->tag;
             if (batch->translucent) continue;
             if (pass == 0 ? tag != NITRO_GX3D_TAG_GROUND :
-                (tag != NITRO_GX3D_TAG_SHADE && tag != NITRO_GX3D_TAG_TRUNK && tag != NITRO_GX3D_TAG_RIM)) continue;
+                (tag != NITRO_GX3D_TAG_SHADE && tag != NITRO_GX3D_TAG_RIM)) continue;
             g_draw(verts, batch, pass == 0 ? G_GROUND : tag == NITRO_GX3D_TAG_RIM ? G_RIM :
                    tag == NITRO_GX3D_TAG_SHADE && batch->texture_param ? G_MASK : G_BLOB,
                    tests[pass], pass == 0 ? 1 : tag == NITRO_GX3D_TAG_RIM ? (pass <= 2 ? 3 : 1) : rest, banks, tiled, color,

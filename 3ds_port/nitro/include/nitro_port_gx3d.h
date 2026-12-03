@@ -411,22 +411,13 @@ uint32_t NitroPort_Gx3dSurveyTurned(const NitroGx3dListSurvey *survey, void *dst
  * middle is over, under it; else on its lowest vertices. A polygon over 48
  * units wide is a row of trees, 32 units each: cut into them.
  *
- * Each shape then has four lists (NULL, 0 bytes, for one that couldn't be
+ * Each shape then has three lists (NULL, 0 bytes, for one that couldn't be
  * read that way: draw the shape as it is):
  * - its own without the flat polygons (Canopies) and the flat ones alone
  *   (Stumps), each drawing its polygons as the shape's list does, the
  *   canopies' sent first; and what the whole list leaves set after it
- *   (Tail: its last COLOR, NORMAL and TEXCOORD), to send after all;
- * - the trees' shadows for a sun (Shadows), made again when the sun given
- *   isn't the last one's: each layer's polygon laid on the ground from
- *   where its tree stands (a unit above it), as the tree seen from the sun
- *   would fall: across the tree goes across the light's way (the tree's
- *   right stays on the right), up it goes along the light's way, its
- *   height above the ground times stretch; the same texture coordinates.
- *   wayX, wayZ: the way the light goes along the ground (the model's x and
- *   z; fx32, a unit long), stretch fx32. To send between the Stumps and
- *   the Tail, marked NITRO_GX3D_TAG_SHADE, with the shape's material still
- *   set (its texture is the shadow's shape). */
+ *   (Tail: its last COLOR, NORMAL and TEXCOORD), to send after all.
+ * (Their sun shadows: the shade map's, NitroPort_Gx3dTreeSolids.) */
 /* A part of a list made by the port (the land's trees', the shade map's):
  * its place in the list's words (at, how many) and the box its vertices
  * are in, as the list's VTX commands give them. */
@@ -454,27 +445,8 @@ const void *NitroPort_Gx3dTreeCanopies(const NitroGx3dTreeLists *trees, uint32_t
 const void *NitroPort_Gx3dTreeCanopiesLit(NitroGx3dTreeLists *trees, uint32_t shape, int32_t wayX, int32_t wayZ, uint32_t *bytes);
 const void *NitroPort_Gx3dTreeStumps(const NitroGx3dTreeLists *trees, uint32_t shape, uint32_t *bytes);
 const void *NitroPort_Gx3dTreeTail(const NitroGx3dTreeLists *trees, uint32_t shape, uint32_t *bytes);
-/* The shape's trees' shadows for a light going wayX to the right and wayZ
- * towards the camera (4096ths), stretch (4096ths) along it for each unit
- * up: each tree's standing polygons laid on the ground with their texture
- * coordinates (NITRO_GX3D_TAG_SHADE: the renderer draws them with a
- * softened copy of the texture's outline). Made again when the light
- * changes. NULL with none. */
-const void *NitroPort_Gx3dTreeShadows(NitroGx3dTreeLists *trees, uint32_t shape, int32_t wayX, int32_t wayZ,
-                                      int32_t stretch, uint32_t *bytes);
-/* Their trunks' shadows, made with them (call that first): a quad a tree
- * from its trunk to under its layers', for NITRO_GX3D_TAG_TRUNK. NULL with
- * none. */
-const void *NitroPort_Gx3dTreeTrunks(const NitroGx3dTreeLists *trees, uint32_t shape, uint32_t *bytes);
-/* (how many trees the shape's shadows are of: rows counted a tree each 32 units) */
-/* The shape's trees' shadows where they stand (a pool, or a forest's
- * floor), for NITRO_GX3D_TAG_GROUND: made with the last
- * NitroPort_Gx3dTreeShadows of the shape, for its sun (call that first).
- * NULL with none. */
-const void *NitroPort_Gx3dTreeGround(const NitroGx3dTreeLists *trees, uint32_t shape, uint32_t *bytes);
-/* The shape's lit layers (shadows 0), its layers' shadows (1) or its
- * trunks' (2), as last made by NitroPort_Gx3dTreeCanopiesLit or
- * NitroPort_Gx3dTreeShadows (call that first), sent to the geometry engine
+/* The shape's lit layers (shadows 0; nothing else now), as last made by
+ * NitroPort_Gx3dTreeCanopiesLit (call that first), sent to the geometry engine
  * as NitroPort_GxFifoWords would send the list, but for the trees the view
  * can't see: the lists are made in parts, in the list's own order the
  * trees one after another in the same square of the map (8 tiles a side)
@@ -601,15 +573,12 @@ void NitroPort_Gx3dDim(uint32_t mul);
  * mark has this bit too, and its picture isn't laid (port_shadow.c). */
 #define NITRO_GX3D_TAG_PROP_HULL 0x20000000u
 #define NITRO_GX3D_TAG_SHADE 0x40000000u
-/* (the shadows on the ground where a tree stands, its pool or a forest's
- * floor: drawn before the layers' shadows, once; NitroPort_Gx3dTreeGround) */
+/* (a building's shadow on the ground (map_prop.c): drawn first, a pixel
+ * once; first the trees' pools and forests' floors too) */
 #define NITRO_GX3D_TAG_GROUND 0x40000008u
-/* (a building's shadow's soft edge: drawn with the trees' shadows, by its
+/* (a building's shadow's soft edge: drawn after the GROUND ones, by its
  * grey, a pixel once) */
 #define NITRO_GX3D_TAG_RIM 0x40000010u
-/* (a tree's trunk's shadow: a strip drawn from its vertices' colours
- * alone, its texture not used; NitroPort_Gx3dTreeTrunks) */
-#define NITRO_GX3D_TAG_TRUNK 0x40000018u
 #define NITRO_GX3D_TAG_IS_SHADE(tag) (((tag)&~0x18u)==NITRO_GX3D_TAG_SHADE)
 /* A model's shadow's outline on the ground it stands on (y 0), for a light:
  * the convex hull of every vertex of its shapes' display lists moved

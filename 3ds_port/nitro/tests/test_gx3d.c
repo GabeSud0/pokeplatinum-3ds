@@ -2866,16 +2866,13 @@ static void test_shadow_pieces(void)
 static void test_tree_lists(void)
 {
     static uint32_t cmds[600],trees[600],tops[100],bottoms[100],whole[900];
-    static TreeCorner raw[400],cut[400],sh[400],gr[100];
-    const void *ground;
-    uint32_t ng=0;
-    unsigned gn;
+    static TreeCorner raw[400],cut[400],sh[400];
     const void *lists[3];
     uint32_t bytes[3],nb=0,ns=0,nt=0,nsh=0,nsh2=0;
     const uint32_t both=(3u<<6)|(31u<<16);
-    const void *canopy,*stumps,*tail,*shadow,*again;
+    const void *canopy,*stumps,*tail;
     NitroGx3dTreeLists *t;
-    unsigned c=0,i,k,nraw,ncut,n,front=0,back=0;
+    unsigned c=0,i,k,nraw,ncut,n;
     /* two trees 32 units apart (a unit 64): three layers leaning back
      * and a stump flat on the ground (58 up) each */
     cmds[c++]=0x40;cmds[c++]=1;
@@ -2938,95 +2935,11 @@ static void test_tree_lists(void)
         for(i=0;i<n;i++)CHECK(abs(cut[i].y-58)<=8);
     }
     /* a list with no flat polygon: drawn as it is (no canopies or stumps
-     * of its own), its tail and its shadows all the same */
+     * of its own), its tail all the same */
     CHECK(!NitroPort_Gx3dTreeCanopies(t,1,&nb) && !nb && !NitroPort_Gx3dTreeStumps(t,1,&ns) && !ns);
     CHECK(NitroPort_Gx3dTreeTail(t,1,&nt) && nt);
     CHECK(NitroPort_Gx3dTreeCanopies(t,2,&nb) && NitroPort_Gx3dTreeStumps(t,2,&ns));
-    CHECK(!NitroPort_Gx3dTreeCanopies(t,3,&nb) && !NitroPort_Gx3dTreeShadows(t,3,0,4096,4096,&nb));
-
-    /* The shadows: each tree's own layers laid on the ground with their
-     * texture coordinates (the renderer draws them with a softened copy
-     * of the texture's outline), red 31, a unit above the ground. The
-     * light going towards the camera (+z), the sun's shadows half as long
-     * as what casts them is tall: a tree's as long as it is (no shorter).
-     * A layer's corner: as far across as it is from the tree's middle,
-     * as far along as it is above the tree's lowest leaves as the camera
-     * sees them (its height and how far back it leans, TREE_SEEN_BACK,
-     * half of it: "the shadow doesnt look like the tree" by the height
-     * alone), from the trunk ("like if it was floting" where it began
-     * where the lowest leaves' falls): the lowest layer, leaning back,
-     * 0 to 1893; texels as the layer's own (22 to 62 across, 64 at its
-     * foot to 44.5 at its top). No pools, no floors: no ground list. */
-    shadow=NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh);
-    CHECK(shadow && nsh && !(nsh&3u) && !NitroPort_Gx3dTreeGround(t,0,&ng) && !ng);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==36);
-    for(i=0;i<2;i++){
-        int x=-2048+2048*(int)i;
-        CHECK(tree_st(sh,n,x-1280,122,0,22.0f,64.0f) && tree_st(sh,n,x+1280,122,0,62.0f,64.0f) &&
-              tree_st(sh,n,x+1280,122,1893,62.0f,44.5f) && tree_st(sh,n,x-1280,122,1893,22.0f,44.5f));
-        CHECK(tree_st(sh,n,x-1056,122,476,0.0f,30.0f) && tree_st(sh,n,x+704,122,2304,22.0f,51.44f));
-        CHECK(tree_rgb(sh,n,x-1280,122,0,31,0,0));
-    }
-    /* the same sun: the same list, not made again */
-    again=NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh2);
-    CHECK(again==shadow && nsh2==nsh);
-    /* (the sun's as long: the tree's half as long again) */
-    shadow=NitroPort_Gx3dTreeShadows(t,0,0,4096,4096,&nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(tree_has(sh,n,-2048-1280,122,0) && !tree_has(sh,n,-2048-1280,122,1893) &&
-          tree_has(sh,n,-2048-1280,122,2840));
-    /* the light to the right: turned with it (the tree's left towards the
-     * camera) */
-    shadow=NitroPort_Gx3dTreeShadows(t,0,4096,0,2048,&nsh);
-    CHECK(shadow && nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==36);
-    CHECK(tree_st(sh,n,-2048,122,1280,22.0f,64.0f) && tree_st(sh,n,-2048+1893,122,-1280,62.0f,44.5f));
-
-    /* Their trunks' (NitroPort_Gx3dTreeTrunks, after the layers'): a quad
-     * a tree from 2 units behind the trunk's middle to 6 into where its
-     * lowest layer's shadow begins (at the trunk: 384), 3 units either side;
-     * green across, blue 16 at the trunk and 31 at the far end, red 16. */
-    {
-        const void *trunks;
-        uint32_t ntr=0;
-        shadow=NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh);
-        trunks=NitroPort_Gx3dTreeTrunks(t,0,&ntr);
-        CHECK(trunks && ntr && !(ntr&3u) && (const uint8_t *)trunks>=(const uint8_t *)shadow+nsh);
-        tree_view();
-        n=tree_scene(trunks,ntr,both,sh,400);
-        CHECK(n==12);
-        for(i=0;i<2;i++){
-            int x=-2048+2048*(int)i;
-            CHECK(tree_rgb(sh,n,x-192,122,-128,16,0,16) && tree_rgb(sh,n,x+192,122,-128,16,31,16) &&
-                  tree_rgb(sh,n,x+192,122,384,16,31,31) && tree_rgb(sh,n,x-192,122,384,16,0,31));
-        }
-        CHECK(!NitroPort_Gx3dTreeTrunks(t,3,&ntr) && !ntr && !NitroPort_Gx3dTreeTrunks(NULL,0,&ntr));
-    }
-
-    /* a row: a tree each 32 units, each from the stump under it (another
-     * list's), from its lowest leaves, the bottoms' (in another list), as
-     * the camera sees them: its tops' 520 to 1978, its bottoms' 0 to 1456;
-     * the bottoms'
-     * trunks, not the tops' alone (17.8 units up) */
-    shadow=NitroPort_Gx3dTreeShadows(t,1,0,4096,2048,&nsh);
-    CHECK(shadow && nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==12);
-    CHECK(tree_has(sh,n,-2048,122,520) && tree_has(sh,n,0,122,1978) && tree_has(sh,n,2048,122,520) &&
-          tree_has(sh,n,2048,122,1978));
-    CHECK(!NitroPort_Gx3dTreeTrunks(t,1,&nb) && !nb);
-    shadow=NitroPort_Gx3dTreeShadows(t,2,0,4096,2048,&nsh);
-    CHECK(shadow && nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==12 && tree_has(sh,n,-2048,122,0) && tree_has(sh,n,2048,122,1456));
-    CHECK(NitroPort_Gx3dTreeTrunks(t,2,&nb) && nb);
+    CHECK(!NitroPort_Gx3dTreeCanopies(t,3,&nb));
 
     /* the layers with their far side shaded: none for a list with COLOR
      * commands of its own; else the list's standing polygons again, a
@@ -3120,19 +3033,6 @@ static void test_tree_lists(void)
             CHECK(n==72 && tree_red(sh,n,-1280,406,630)>tree_red(sh,n,1280,406,630) && tree_red(sh,n,1280,406,630)>=8 &&
                   tree_red(sh,n,-704,2650,-1024)>tree_red(sh,n,704,2650,-1024) &&
                   tree_red(sh,n,704,2650,-1024)>=tree_red(sh,n,-1280,406,630));
-            shadow=NitroPort_Gx3dTreeShadows(f,0,3547,2048,2048,&nsh);
-            CHECK(shadow && nsh);
-            tree_view();
-            n=tree_scene(shadow,nsh,both,sh,400);
-            /* (the lowest layer's left corner at its foot, at the trunk:
-             * 0.5 x -1280 to the right, 0.866 x 1280 towards the camera) */
-            CHECK(tree_has(sh,n,2048-640,122,1108));
-            CHECK(!tree_has(sh,n,-640,122,1108));
-            shadow=NitroPort_Gx3dTreeShadows(f,0,-3547,2048,2048,&nsh);
-            tree_view();
-            n=tree_scene(shadow,nsh,both,sh,400);
-            CHECK(tree_has(sh,n,-640,122,-1108));
-            CHECK(!tree_has(sh,n,2048-640,122,-1108));
             NitroPort_Gx3dFreeTreeLists(f);
         }
     }
@@ -3181,41 +3081,19 @@ static void test_tree_lists(void)
             NitroPort_Gx3dFreeTreeLists(f);
         }
     }
-    /* (however long the sun's: a tree's no more than twice its height) */
-    CHECK(NitroPort_Gx3dTreeShadows(t,1,0,4096,4096*40,&nsh)!=NULL && nsh);
-
-    /* facing: seen from above and behind (the field's camera: the
-     * screen's up is the world's up and away), whichever side of the
-     * trees' own layers is drawn, that side of their shadows is */
-    {
-        unsigned side;
-        shadow=NitroPort_Gx3dTreeShadows(t,0,3547,2048,2048,&nsh);
-        canopy=NitroPort_Gx3dTreeCanopies(t,0,&nb);
-        for(side=1;side<=2;side++){
-            unsigned drawn,laid;
-            tree_view();
-            drawn=tree_scene(canopy,nb,(side<<6)|(31u<<16),cut,400);
-            laid=tree_scene(shadow,nsh,(side<<6)|(31u<<16),sh,400);
-            CHECK((drawn==36 && laid==36) || (drawn==0 && laid==0));
-            if(drawn)front++;else back++;
-        }
-        CHECK(front==1 && back==1);
-    }
     /* Sent in parts (NitroPort_Gx3dTreeSend): the trees of a square of
      * the map (128 units a side: the tree at -32 units in one, the one at
      * 0 in the next) together, and a part the view can't see not sent.
      * All in view: every word, the scene as the whole list's. The view
      * moved 66 units to the right (the tree at -32 beyond its left side,
      * the other's left half in it): its part only, the scene still as
-     * the whole list's there. Moved right away: nothing. The lit layers
-     * the same (a row's two trees, at -16 and 16 units). */
+     * the whole list's there. Moved right away: nothing. (The lit layers:
+     * a row's two trees, at -16 and 16 units; the shadows the shade map's.) */
     {
         static TreeCorner part[400];
-        unsigned kind;
-        for(kind=0;kind<2u;kind++){
-            const void *list=kind?NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh)
-                                 :NitroPort_Gx3dTreeCanopiesLit(t,1,0,4096,&nsh);
-            const uint32_t shape=kind?0u:1u,mark=kind?NITRO_GX3D_TAG_SHADE:NITRO_GX3D_TAG_CANOPY;
+        {
+            const void *list=NitroPort_Gx3dTreeCanopiesLit(t,1,0,4096,&nsh);
+            const uint32_t shape=1u,mark=NITRO_GX3D_TAG_CANOPY;
             int move;
             CHECK(list && nsh);
             for(move=0;move<3;move++){
@@ -3227,7 +3105,7 @@ static void test_tree_lists(void)
                 tree_view_at(dx);
                 NitroPort_GxDirectWrite(0x29,both);
                 NitroPort_Gx3dTag(mark);
-                sent=NitroPort_Gx3dTreeSend(t,shape,(int)kind);
+                sent=NitroPort_Gx3dTreeSend(t,shape,0);
                 np=tree_scene(NULL,0,both,part,400);
                 NitroPort_Gx3dTag(0);
                 CHECK(np==n);
@@ -3240,28 +3118,9 @@ static void test_tree_lists(void)
                 if(move==2)CHECK(!sent && !n);
             }
         }
-        /* (the trunks' the same: all of them in view, none moved away) */
-        {
-            uint32_t ntr=0;
-            unsigned np;
-            NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh);
-            CHECK(NitroPort_Gx3dTreeTrunks(t,0,&ntr) && ntr);
-            tree_view_at(0);
-            NitroPort_GxDirectWrite(0x29,both);
-            NitroPort_Gx3dTag(NITRO_GX3D_TAG_TRUNK);
-            CHECK(NitroPort_Gx3dTreeSend(t,0,2)==ntr/4u);
-            np=tree_scene(NULL,0,both,sh,400);
-            CHECK(np==12);
-            tree_view_at(-40000);
-            NitroPort_GxDirectWrite(0x29,both);
-            CHECK(NitroPort_Gx3dTreeSend(t,0,2)==0u);
-            np=tree_scene(NULL,0,both,sh,400);
-            NitroPort_Gx3dTag(0);
-            CHECK(np==0);
-            CHECK(!NitroPort_Gx3dTreeSend(t,0,3));
-        }
         /* (none made for that shape: nothing sent) */
-        CHECK(!NitroPort_Gx3dTreeSend(t,3,0) && !NitroPort_Gx3dTreeSend(NULL,0,1) && !NitroPort_Gx3dTreeSend(t,9,1));
+        CHECK(!NitroPort_Gx3dTreeSend(t,3,0) && !NitroPort_Gx3dTreeSend(NULL,0,0) && !NitroPort_Gx3dTreeSend(t,9,0) &&
+              !NitroPort_Gx3dTreeSend(t,1,1) && !NitroPort_Gx3dTreeSend(t,1,2));
     }
     NitroPort_Gx3dFreeTreeLists(t);
     NitroPort_Gx3dFreeTreeLists(NULL);
@@ -3753,7 +3612,7 @@ static void test_wall_tint(void)
     }
     CHECK(NITRO_GX3D_TAG_IS_WALLS(NITRO_GX3D_TAG_WALLS|(127u<<16)|(64u<<8)) && !NITRO_GX3D_TAG_IS_WALLS(NITRO_GX3D_TAG_CANOPY) &&
           !NITRO_GX3D_TAG_IS_WALLS(NITRO_GX3D_TAG_GROUND) && !NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_WALLS));
-    CHECK(NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_TRUNK) && NITRO_GX3D_TAG_IS_DRAW(NITRO_GX3D_TAG_TRUNK));
+    CHECK(NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_GROUND) && NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_RIM) && NITRO_GX3D_TAG_IS_DRAW(NITRO_GX3D_TAG_RIM));
     /* The in-between scenes the same: a wall in two scenes, moved a little,
      * the light to the right: the scene between has it 5, 5, 6 too (first
      * as recorded, untinted: every other frame unshaded, a flicker) */

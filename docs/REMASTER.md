@@ -4431,6 +4431,15 @@ then the small props and the land's trees; houses and the scenery later.
     on a PC (was 110), the longest frame 0.7 ms (was 15, one of the big
     props at once; the list was another 1 ms at once). Faster than 1x the
     work is only done in the frames shown. Next: performance on a 3DS.
+  - The old shadows taken out (2026-12-03, no change to the picture):
+    the trees' shadows laid as polygons (NitroPort_Gx3dTreeShadows,
+    NitroPort_Gx3dTreeTrunks, NitroPort_Gx3dTreeGround and
+    NITRO_GX3D_TAG_TRUNK, with their tests; NitroPort_Gx3dTreeSend sends
+    the lit layers only) and the small props' outlines
+    (MapProp_PortBuildingShadow is a building's alone, patch 0154). The
+    notes above on them are their history. What the renderers still have
+    for NITRO_GX3D_TAG_SHADE batches (mask_batch, blob_batch) nothing
+    sends now.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The

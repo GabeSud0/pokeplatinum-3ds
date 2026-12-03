@@ -3239,7 +3239,7 @@ static void draw_once_batches(int chars)
             const uint32_t tag=batch->tag;
             if(batch->translucent)continue;
             if(pass==0?tag!=NITRO_GX3D_TAG_GROUND:
-               (tag!=NITRO_GX3D_TAG_SHADE && tag!=NITRO_GX3D_TAG_TRUNK && tag!=NITRO_GX3D_TAG_RIM))continue;
+               (tag!=NITRO_GX3D_TAG_SHADE && tag!=NITRO_GX3D_TAG_RIM))continue;
             if(!room_for_draw())break;
             if(pass==0){
                 once_stencil(sOnceA,both);
