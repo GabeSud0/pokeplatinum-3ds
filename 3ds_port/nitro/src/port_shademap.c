@@ -1060,9 +1060,10 @@ int NitroPort_ShadeSolid(uint32_t check, const uint8_t *radius, unsigned steps, 
     return caster_seen(model, (float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f);
 }
 
-static int shade_work(NitroShadeHeight height, void *ctx, uint32_t budget)
+static int shade_work(NitroShadeHeight height, void *ctx, uint32_t budget, unsigned *busy)
 {
     unsigned i, used = 0, pending = 0;
+    *busy = 0;
     if (!sSun || !sHaveOrigin) return 0;
     if (sBuild.active) goto list;
     for (i = 0; i < sCasterCount; i++) {
@@ -1075,9 +1076,11 @@ static int shade_work(NitroShadeHeight height, void *ctx, uint32_t budget)
         if (!sCasters[i].stamped) pending++;
     }
     sLines += used;
+    *busy = pending != 0;
     if (pending || !sDirty) return 0;
     list_start();
 list:
+    *busy = 1;
     if (!list_more(used < budget ? budget - used : 0)) return 0;
     NitroPort_Log("[shade] the shade map: %u casters, %u models, %lu work in all, list %u (%u quads, %u words)",
                   sCasterCount, sModelCount, sLines, sListsMade, sQuads, sListWords[sShown]);
@@ -1086,13 +1089,29 @@ list:
 
 /* (its time, for the log: NitroPort_ShadeTimes) */
 static uint64_t (*sClock)(void);
-static uint64_t sWorkTicks, sWorkLongest;
+static uint64_t sWorkTicks, sWorkLongest, sLimit;
 static unsigned sWorkCalls;
+
+/* With a time limit, the budget in slices of SLICE work, the clock looked at
+ * after each: on a New 3DS 6,000 work took 2 to 16 ms a frame (2026-12-03,
+ * Pastoria and Twinleaf), a slice under 1 ms. */
+#define SLICE 400u
 
 int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
 {
     const uint64_t t0 = sClock ? sClock() : 0;
-    const int done = shade_work(height, ctx, budget);
+    unsigned busy;
+    int done;
+    if (sClock && sLimit) {
+        uint32_t left = budget;
+        do {
+            const uint32_t slice = left < SLICE ? left : SLICE;
+            done = shade_work(height, ctx, slice, &busy);
+            left -= slice;
+        } while (!done && busy && left && sClock() - t0 < sLimit);
+    } else {
+        done = shade_work(height, ctx, budget, &busy);
+    }
     if (sClock) {
         const uint64_t t = sClock() - t0;
         sWorkTicks += t;
@@ -1105,6 +1124,11 @@ int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget)
 void NitroPort_ShadeSetClock(uint64_t (*clock)(void))
 {
     sClock = clock;
+}
+
+void NitroPort_ShadeSetLimit(uint64_t ticks)
+{
+    sLimit = ticks;
 }
 
 void NitroPort_ShadeTimes(uint64_t *ticks, uint64_t *longest, unsigned *calls)

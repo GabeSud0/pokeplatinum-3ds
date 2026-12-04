@@ -4440,6 +4440,12 @@ then the small props and the land's trees; houses and the scenery later.
     notes above on them are their history. What the renderers still have
     for NITRO_GX3D_TAG_SHADE batches (mask_batch, blob_batch) nothing
     sends now.
+  - On a New 3DS (2026-12-03, Pastoria and Twinleaf's forests): the
+    game at 58 to 60 frames a second, the shade map 0.8 to 2.9 ms a
+    frame on average, but its longest frame 9 to 16 ms (6,000 work is
+    far more time there than on a PC). Now its work a frame has a time
+    limit too, 2.5 ms (NitroPort_ShadeSetLimit): the budget in slices of
+    400 work, the clock looked at after each; the rest the next frame.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The

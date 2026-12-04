@@ -3659,6 +3659,9 @@ static void test_wall_tint(void)
 /* The shade map (port_shademap.c): a box's columns from its list
  * (NitroPort_Gx3dListTriangles), its shade on flat ground for a light
  * going to +x, one unit along for each unit down. */
+/* (a clock a tick on at each look: NitroPort_ShadeSetLimit) */
+static uint64_t sFakeTicks;
+static uint64_t fake_ticks(void) { return sFakeTicks++; }
 static int shade_ground(void *ctx, int32_t hint, int32_t x, int32_t z, int32_t *y)
 {
     (void)ctx; (void)hint; (void)x; (void)z;
@@ -3754,6 +3757,24 @@ static void test_shade_map(void)
         CHECK(frames > 3 && frames < 1000);
         CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
         CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0 && NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+    }
+    /* (a time limit: a big budget, but the clock past the limit after a
+     * slice of it; more frames, the same shade in the end; no limit, no
+     * clock again after) */
+    {
+        int frames = 0;
+        NitroPort_ShadeSetClock(fake_ticks);
+        NitroPort_ShadeSetLimit(1);
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        while (frames < 1000 && !NitroPort_ShadeWork(shade_ground, NULL, 100000)) frames++;
+        CHECK(frames > 3 && frames < 1000);
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0 && NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+        NitroPort_ShadeSetLimit(0);
+        NitroPort_ShadeSetClock(NULL);
+        NitroPort_ShadeTimes(NULL, NULL, NULL);
     }
     /* (a caster gone, its map let go: its shade taken off, the other's
      * where they met kept) */

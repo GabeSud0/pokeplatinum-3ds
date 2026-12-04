@@ -117,6 +117,10 @@ void NitroPort_ShadeStats(unsigned *casters, unsigned *models, unsigned long *li
  * the last NitroPort_ShadeTimes, in all and its longest call, and the
  * calls (then counted again from 0). Nothing counted with no clock. */
 void NitroPort_ShadeSetClock(uint64_t (*clock)(void));
+/* With that clock: NitroPort_ShadeWork stops once its call has taken
+ * `ticks` (and no more than its budget), the work left for the next frame;
+ * 0 (the default) no limit. */
+void NitroPort_ShadeSetLimit(uint64_t ticks);
 void NitroPort_ShadeTimes(uint64_t *ticks, uint64_t *longest, unsigned *calls);
 
 /* Everything let go (a new field, the sun shadows off). */

@@ -2245,6 +2245,7 @@ static void StartDrawers(s32 priority, bool isNew3ds)
     }
     NitroPort_Render2DSetClock(SystemTick);   /* (the [perf] game line's drawing parts) */
     NitroPort_ShadeSetClock(SystemTick);      /* (and the shade map's line) */
+    NitroPort_ShadeSetLimit(SYSCLOCK_ARM11 / 400);   /* (its work: 2.5 ms a frame at most, the rest the next) */
     __atomic_store_n(&sDrawersStarted, true, __ATOMIC_RELEASE);
 }
 
