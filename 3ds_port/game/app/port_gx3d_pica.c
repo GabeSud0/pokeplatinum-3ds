@@ -30,6 +30,7 @@
 #include <nitro_port_gx3d_texture.h>
 #include <nitro_port_xbrz.h>
 #include <nitro_port_shadow.h>
+#include <nitro_port_shademap.h>
 #include <malloc.h>
 #include <math.h>
 #include <stdio.h>
@@ -3060,6 +3061,56 @@ static void once_batch(const NitroGx3dBatch *batch,int shade,int pass)
     draw_arrays((int)batch->first,(int)batch->count);
     if(tex)tex->param=param;
 }
+/* The shade map's quads (NITRO_GX3D_TAG_SHADEMAP: nitro_port_shademap.h):
+ * their shade the map's own, from its list's texels as an A8 texture, a
+ * texel a point, sampled smoothly; as a building's soft edge otherwise
+ * (once_batch's shade: 1 - what a full shadow takes x it, it in alpha for
+ * the passes). A texture for each of the map's two lists, made again when
+ * a batch's mark has a newer version than it (2026-12-04: the shade as
+ * each quad's grey took a quad for each shade, most of a Veilstone scene's
+ * triangles). */
+static C3D_Tex sShadeMapTex[2];
+static int sShadeMapMade[2];
+static uint32_t sShadeMapVersion[2];
+static void shademap_batch(const NitroGx3dBatch *batch)
+{
+    const unsigned slot=NITRO_GX3D_TAG_SHADEMAP_SLOT(batch->tag);
+    const uint32_t version=NITRO_GX3D_TAG_SHADEMAP_VERSION(batch->tag);
+    C3D_Tex *tex=&sShadeMapTex[slot];
+    C3D_TexEnv *env;
+    if(!sShadeMapMade[slot]){
+        if(!C3D_TexInit(tex,NITRO_SHADE_TEX_SIZE,NITRO_SHADE_TEX_SIZE,GPU_A8))return;
+        C3D_TexSetFilter(tex,GPU_LINEAR,GPU_LINEAR);
+        C3D_TexSetWrap(tex,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
+        sShadeMapMade[slot]=1;
+        sShadeMapVersion[slot]=~0u;
+    }
+    if(sShadeMapVersion[slot]!=version){
+        NitroPort_ShadeTileA8(slot,(uint8_t *)tex->data);
+        C3D_TexFlush(tex);
+        sShadeMapVersion[slot]=version;
+    }
+    C3D_TexBind(0,tex);
+    sBoundTexKnown=0;
+    env=C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvColor(env,sShadeColor);
+    C3D_TexEnvSrc(env,C3D_RGB,GPU_CONSTANT,GPU_TEXTURE0,0);
+    C3D_TexEnvOpRgb(env,GPU_TEVOP_RGB_SRC_COLOR,GPU_TEVOP_RGB_SRC_ALPHA,0);
+    C3D_TexEnvFunc(env,C3D_RGB,GPU_MODULATE);
+    C3D_TexEnvSrc(env,C3D_Alpha,GPU_TEXTURE0,0,0);
+    C3D_TexEnvFunc(env,C3D_Alpha,GPU_REPLACE);
+    env=C3D_GetTexEnv(1);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env,C3D_RGB,GPU_PREVIOUS,0,0);
+    C3D_TexEnvOpRgb(env,GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR,0,0);
+    C3D_TexEnvFunc(env,C3D_RGB,GPU_REPLACE);
+    C3D_TexEnvSrc(env,C3D_Alpha,GPU_PREVIOUS,0,0);
+    C3D_TexEnvFunc(env,C3D_Alpha,GPU_REPLACE);
+    C3D_TexEnvInit(C3D_GetTexEnv(2));
+    C3D_TexEnvInit(C3D_GetTexEnv(3));
+    draw_arrays((int)batch->first,(int)batch->count);
+}
 /* The land's trees' shadows (the scene's own polygons marked
  * NITRO_GX3D_TAG_SHADE, left out of its other passes), then the props'.
  * A tree's fades from its foot (2026-11-10, chosen from a preview: one
@@ -3239,9 +3290,12 @@ static void draw_once_batches(int chars)
             const uint32_t tag=batch->tag;
             if(batch->translucent)continue;
             if(pass==0?tag!=NITRO_GX3D_TAG_GROUND:
-               (tag!=NITRO_GX3D_TAG_SHADE && tag!=NITRO_GX3D_TAG_TRUNK && tag!=NITRO_GX3D_TAG_RIM))continue;
+               (tag!=NITRO_GX3D_TAG_SHADE && tag!=NITRO_GX3D_TAG_RIM && !NITRO_GX3D_TAG_IS_SHADEMAP(tag)))continue;
             if(!room_for_draw())break;
-            if(pass==0){
+            if(NITRO_GX3D_TAG_IS_SHADEMAP(tag)){
+                once_stencil(rim,rim);
+                shademap_batch(batch);
+            }else if(pass==0){
                 once_stencil(sOnceA,both);
                 once_batch(batch,1,-1);
             }else if(tag==NITRO_GX3D_TAG_RIM){

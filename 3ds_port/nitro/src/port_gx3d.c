@@ -61,6 +61,7 @@ typedef struct GeoState {
     uint32_t attr, pendingAttr, texparam, plttbase, shininess[32];
     uint32_t tag;            /* (the game's mark on the polygons now: NitroPort_Gx3dTag) */
     uint32_t tint;           /* (under NITRO_GX3D_TAG_CANOPY: the last COLOR, bit 15 set; else 0) */
+    uint32_t dim;            /* (NitroPort_Gx3dDim's: what the colours are times, 255ths, 0 none) */
     int useShininess;
     unsigned frameVertices, framePolygons;
     int32_t lightDir[4][3];
@@ -440,6 +441,16 @@ static void face_tint(const GeoVertex *a,const GeoVertex *b,const GeoVertex *c)
         sFaceMul[0]=256-(int)(a2*235.0/256.0);sFaceMul[1]=256-(int)(a2*225.0/256.0);sFaceMul[2]=256-(int)(a2*195.0/256.0);
     }
     for(k=0;k<3;k++)if(sFaceMul[k]<1)sFaceMul[k]=1;
+}
+/* (NitroPort_Gx3dDim: a colour times s.dim's, a byte a channel in 255ths) */
+static uint16_t dim_colour(uint16_t c)
+{
+    unsigned k,out=c&0x8000u;
+    for(k=0;k<3u;k++){
+        const unsigned mul=(s.dim>>(8u*k))&255u;
+        out|=(((((unsigned)c>>(5u*k))&31u)*mul+127u)/255u)<<(5u*k);
+    }
+    return (uint16_t)out;
 }
 static uint16_t face_colour(uint16_t c)
 {
@@ -899,6 +910,10 @@ static int add_screen_triangle(const NitroGx3dVertex *aa,const NitroGx3dVertex *
         unsigned k;
         for(k=0;k<3u;k++)tri->v[k].color=face_colour(tri->v[k].color);
     }
+    if(s.dim && !sReplaying){
+        unsigned k;
+        for(k=0;k<3u;k++)tri->v[k].color=dim_colour(tri->v[k].color);
+    }
     return 0;
 }
 static void stage_triangle(GeoVertex *a,GeoVertex *b,GeoVertex *c)
@@ -1145,6 +1160,7 @@ static void record_polygon(GeoVertex *a,GeoVertex *b,GeoVertex *c,GeoVertex *d)
         face_tint(a,b,c);
         for(k=0;k<n;k++)r->color[k]=face_colour(r->color[k]);
     }
+    if(s.dim)for(k=0;k<n;k++)r->color[k]=dim_colour(r->color[k]);
     r->count=(uint8_t)n;
     r->attr=s.attr;r->texparam=s.texparam;r->plttbase=s.plttbase;
     r->tag=s.tag;
@@ -2473,6 +2489,7 @@ static void test_command(GeoState *g,unsigned op,const uint32_t *p)
 /* The next SWAP_BUFFERS's time, DISP3DCNT and 3D registers (swap_noted) */
 #define OP_SCENE_REGS 0xF3u
 #define OP_TAG 0xF4u         /* one parameter: the mark on the polygons from here on (NitroPort_Gx3dTag) */
+#define OP_DIM 0xF5u         /* one parameter: their colours' darkening (NitroPort_Gx3dDim) */
 #define SCENE_REGS_WORDS (2u+NITRO_GX3D_REGS_SIZE/4u+4u+1u)
 
 /* The whole engine (s): one command and its parameters. */
@@ -2619,6 +2636,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case OP_CLEAR_STACK_ERROR:s.stackError=0;s.pjLevel=0;break;
     case OP_WIDE_VIEW:set_wide_view(&s,(int)(p[0]&0xFFFFu),(int)(p[0]>>16));break;
     case OP_TAG:s.tag=p[0];s.tint=0;break;
+    case OP_DIM:s.dim=p[0];break;
     case OP_SCENE_REGS:
         sPendingStamp=p[0];
         sPendingDisp3d=p[1];
@@ -3532,6 +3550,18 @@ void NitroPort_Gx3dTag(uint32_t tag)
     if(sThreaded)enqueue(OP_TAG,&tag,1,0);
     else{s.tag=tag;s.tint=0;}
 }
+static uint32_t sDimGame;
+void NitroPort_Gx3dDim(uint32_t mul)
+{
+    initialize();
+    if(!NitroPort_GroundShadowsOn())mul=0;
+    if((mul&0xFFFFFFu)==0xFFFFFFu)mul=0;
+    else if(mul)mul=(mul&0xFFFFFFu)|0x80000000u;
+    if(mul==sDimGame)return;
+    sDimGame=mul;
+    if(sThreaded)enqueue(OP_DIM,&mul,1,0);
+    else s.dim=mul;
+}
 #define RECORD(type,words,count) do{if(sRecorder)sRecorder((type),(words),(count));}while(0)
 /* A decoded command: done here, or handed to the geometry thread. */
 static void run(unsigned op,const uint32_t *p)
@@ -4321,17 +4351,13 @@ uint32_t NitroPort_Gx3dSurveyTurned(const NitroGx3dListSurvey *sv,void *dst,uint
  *   squares meet), TREE_FLOOR_LEVEL dark (in 31sts), not turned with the
  *   light;
  * - trees shade trees: a tree with another of its shape between it and
- *   the sun (TREE_CROSS_NEAR to TREE_CROSS_FAR up the light's way,
- *   within TREE_CROSS_SIDE of it across) has its layers darker by
+ *   the sun has its layers darker by
  *   TREE_CROSS_SHADE (in 256ths) up to TREE_CROSS_FULL above the ground,
  *   by none from TREE_CROSS_NONE: the forest's sunny edge keeps its
  *   light, the trees behind it only their tops'. */
 #define TREE_FOREST_NEIGHBOURS 2
 #define TREE_FOREST_NEAR 36
 #define TREE_FLOOR_LEVEL 26
-#define TREE_CROSS_NEAR 8
-#define TREE_CROSS_FAR 44
-#define TREE_CROSS_SIDE 20
 #define TREE_CROSS_SHADE 97
 #define TREE_CROSS_FULL 18
 #define TREE_CROSS_NONE 30
@@ -4347,33 +4373,12 @@ uint32_t NitroPort_Gx3dSurveyTurned(const NitroGx3dListSurvey *sv,void *dst,uint
  *   TREE_FLOOR_HALF_Z before and behind (the ovals of two trees 32 apart
  *   meet; in front of a tree the ground shows, behind it its own layers
  *   stand);
- * - what can't be seen isn't sent: a tree's pool or floor with another
- *   tree standing in front of it (TREE_FRONT_NEAR to TREE_FRONT_FAR
- *   towards the camera, within TREE_FRONT_SIDE: that one's layers stand
- *   over it); a tree's layers' shadows where both their middle and
- *   their tip, for the sun, are behind a tree (one standing up to
- *   TREE_OVER_FAR nearer the camera than the point, within
- *   TREE_OVER_SIDE of it: its layers stand over that ground). Any
- *   shape's trees count, a row's each. (First "with another forest's
- *   tree down the light's way": with the light at 45 degrees to a
- *   square of trees, midday, none was found, and a forest's front row
- *   lost the shadows it casts on the open ground before it.);
  * - the sunlit side: a layer's tint is up to TREE_SUN_R, _G, _B (in
  *   256ths) at the corner the light comes to, where no tree shades it;
  *   the tints are half what the colour is times (the renderer draws
  *   NITRO_GX3D_TAG_CANOPY batches at twice their colour), so over 1. */
 #define TREE_FLOOR_HALF_X 21
 #define TREE_FLOOR_HALF_Z 15
-#define TREE_FRONT_NEAR 8
-#define TREE_FRONT_FAR 40
-#define TREE_FRONT_SIDE 20
-#define TREE_OVER_FAR 40
-#define TREE_LONGER 6
-#define TREE_TRUNK_HALF 3
-#define TREE_TRUNK_BEHIND 2
-#define TREE_TRUNK_INTO 6
-#define TREE_TRUNK_LOW 2
-#define TREE_TRUNK_TOP 12
 #ifndef TREE_ANCHOR
 #define TREE_ANCHOR 4
 #endif
@@ -4386,7 +4391,6 @@ uint32_t NitroPort_Gx3dSurveyTurned(const NitroGx3dListSurvey *sv,void *dst,uint
  * length chosen from a preview.) */
 #define TREE_SEEN_BACK 1464
 #define TREE_SEEN_LENGTH 2
-#define TREE_OVER_SIDE 16
 #define TREE_SUN_R 346
 #define TREE_SUN_G 333
 #define TREE_SUN_B 282
@@ -4400,7 +4404,6 @@ typedef struct TreePoly {          /* (a polygon to lay: about where its tree st
     int32_t base[3];               /* x, the ground's y, z */
     int32_t u[TREE_VERTS], h[TREE_VERTS], st[TREE_VERTS][2];
     int32_t hs[TREE_VERTS];        /* (its height as the camera sees it, for the shadow: TREE_SEEN_*) */
-    int32_t anchor;                /* (its tree's lowest leaves, hs, of every list's polygons standing there: tree_prepare) */
     uint8_t lv[TREE_VERTS];        /* (how dark at each vertex, in 31sts) */
     uint8_t n, first;              /* (first: its tree's, or its row's, first one) */
     uint8_t row;                   /* (one tree of a row's polygon) */
@@ -4418,10 +4421,7 @@ typedef struct TreeLeaf {          /* (a standing polygon, for its far side's sh
  * of one square of the map, TREE_CELL units a side, in command words of
  * their own, and the box their vertices are in. The game's thread sends
  * the parts the view can see (NitroPort_Gx3dTreeSend). */
-typedef struct TreePart {
-    uint32_t at, words;
-    int32_t lo[3], hi[3];
-} TreePart;
+typedef NitroGx3dPart TreePart;
 typedef struct TreeRun { uint32_t first, key; } TreeRun;   /* (a tree's first polygon, and its square) */
 typedef struct TreeParts {
     TreePart *part;
@@ -4429,30 +4429,26 @@ typedef struct TreeParts {
     int open, any;
 } TreeParts;
 typedef struct TreeShape {
-    TreePart *litPart, *shadowPart;
-    uint32_t nlitPart, nshadowPart, litPartMax, shadowPartMax;
-    uint32_t trunkAt, ntrunkPart;   /* (the trunks' shadows: after the layers', in the same list) */
-    uint32_t *canopy, *stumps, *tail, *shadow;
-    uint32_t canopyBytes, stumpBytes, tailBytes, shadowBytes, shadowCap;
+    TreePart *litPart;
+    uint32_t nlitPart, litPartMax;
+    uint32_t *canopy, *stumps, *tail;
+    uint32_t canopyBytes, stumpBytes, tailBytes;
     TreePoly *polys;
     uint32_t npolys, trees;
-    int32_t sun[3];
-    int sunSet;
     TreeLeaf *leaves;
     uint32_t nleaves, *lit, litBytes, litCap;
     int32_t (*stand)[3];           /* (where its trees stand, a row's each: x, z, and whether a forest's) */
     uint32_t nstand;
-    uint32_t *ground, groundBytes, groundCap;   /* (the pools' and floors' list, made with the shadows') */
     int32_t litWay[2];
     int litSet;
     uint32_t *ends, nends;         /* (its rows' trees at an open end: leaves, tree_row_ends) */
+    NitroGx3dTreeSolid *solids;    /* (its trees for the shade map: NitroPort_Gx3dTreeSolids) */
+    uint32_t nsolids, solidTexture;
+    int solidSet;
 } TreeShape;
 struct NitroGx3dTreeLists {
     uint32_t count;
-    int32_t lift;                  /* (the shadows this far above their ground) */
-    int prepared;                  /* (tree_prepare done: the anchors and stands below) */
-    int32_t (*stands)[2];          /* (every list's trees' feet, x and z, sorted by z then x) */
-    uint32_t nstands;
+    int32_t lift;                  /* (a unit: the lists' units a world unit) */
     TreeShape shape[1];
 };
 /* (a shape's polygons, each with its vertices' coordinates and texture
@@ -5076,20 +5072,6 @@ NitroGx3dTreeLists *NitroPort_Gx3dTreeLists(const void *const *lists,const uint3
                 free(qbase);
             }
         }
-        if(sh->npolys){
-            /* (a vertex: a COLOR, a TEXCOORD and a VTX_16, their words and
-             * at most a word of commands each; a polygon not a quad as
-             * triangles) */
-            sh->shadowCap=sh->npolys*((TREE_VERTS-2u)*3u*7u+4u+24u)+16u;
-            sh->groundCap=sh->shadowCap;
-            sh->ground=malloc(sh->groundCap*4u);
-            sh->shadow=malloc(sh->shadowCap*4u);
-            if(!sh->shadow){free(sh->polys);sh->polys=NULL;sh->npolys=0;sh->trees=0;}
-            else{
-                sh->shadowPart=calloc(2u*sh->npolys,sizeof(*sh->shadowPart));
-                sh->shadowPartMax=sh->shadowPart?2u*sh->npolys:0u;
-            }
-        }
     }
     tree_row_ends(t,unit);
     for(i=0;i<count;i++){dl_free(info[i]);free(quads[i]);}
@@ -5102,11 +5084,11 @@ void NitroPort_Gx3dFreeTreeLists(NitroGx3dTreeLists *t)
     if(!t)return;
     for(i=0;i<t->count;i++){
         free(t->shape[i].canopy);free(t->shape[i].stumps);free(t->shape[i].tail);
-        free(t->shape[i].shadow);free(t->shape[i].polys);
-        free(t->shape[i].leaves);free(t->shape[i].lit);free(t->shape[i].stand);free(t->shape[i].ground);
-        free(t->shape[i].litPart);free(t->shape[i].shadowPart);free(t->shape[i].ends);
+        free(t->shape[i].polys);
+        free(t->shape[i].leaves);free(t->shape[i].lit);free(t->shape[i].stand);
+        free(t->shape[i].litPart);free(t->shape[i].ends);
+        free(t->shape[i].solids);
     }
-    free(t->stands);
     free(t);
 }
 const void *NitroPort_Gx3dTreeCanopies(const NitroGx3dTreeLists *t,uint32_t shape,uint32_t *bytes)
@@ -5133,6 +5115,196 @@ const void *NitroPort_Gx3dTreeTail(const NitroGx3dTreeLists *t,uint32_t shape,ui
 uint32_t NitroPort_Gx3dTreeCount(const NitroGx3dTreeLists *t,uint32_t shape)
 {
     return t && shape<t->count?t->shape[shape].trees:0u;
+}
+/* The shade map's trees (NitroPort_Gx3dTreeSolids): each tree's layers
+ * (its polygons standing up, fixed 0, with the same foot) sampled half a
+ * unit apart, where the texture is opaque: a grid across (x) and up. Then
+ * the stretches across that are opaque at some height, each a tree of its
+ * own (2026-12-02: Celestic Town's small firs are two to a polygon, and
+ * turned round the polygon's middle they were one shadow three times as
+ * wide as either), turned round its own middle: how far across from it
+ * it's opaque, the furthest at each unit up. */
+#define SOLID_SAMPLE 2                          /* (samples a unit) */
+#define SOLID_HALF 64                           /* (samples either side of the foot) */
+#define SOLID_W (2 * SOLID_HALF)
+#define SOLID_H (NITRO_GX3D_SOLID_STEPS * SOLID_SAMPLE)
+#define SOLID_GAP 2                             /* (a gap this many samples wide or less: one tree) */
+static uint32_t solid_check(const uint8_t *r)
+{
+    uint32_t h=2166136261u,k;
+    for(k=0;k<NITRO_GX3D_SOLID_STEPS;k++)h=(h^r[k])*16777619u;
+    return h;
+}
+static uint32_t solid_poly_check(const TreePoly *p,uint32_t h)
+{
+    unsigned i;
+    for(i=0;i<p->n;i++){
+        h=(h^(uint32_t)p->u[i])*16777619u;h=(h^(uint32_t)p->h[i])*16777619u;
+        h=(h^(uint32_t)p->st[i][0])*16777619u;h=(h^(uint32_t)p->st[i][1])*16777619u;
+    }
+    return h;
+}
+/* (a polygon's opaque samples into grid[up][across], across SOLID_HALF at
+ * the foot) */
+static void solid_poly(const TreePoly *p,int32_t unit,NitroGx3dTexAlpha alpha,void *ctx,uint8_t *grid)
+{
+    unsigned v;
+    if(p->n<3)return;
+    /* (a fan of triangles from its first corner) */
+    for(v=1;v+1<p->n;v++){
+        const unsigned c[3]={0,v,v+1};
+        float u[3],h[3],s[3],t[3],ulo,uhi,hlo,hhi,den;
+        int a,b,a0,a1,b0,b1;
+        unsigned i;
+        for(i=0;i<3;i++){
+            u[i]=(float)p->u[c[i]]/unit;h[i]=(float)p->h[c[i]]/unit;
+            s[i]=(float)p->st[c[i]][0]/16.0f;t[i]=(float)p->st[c[i]][1]/16.0f;
+        }
+        den=(h[1]-h[2])*(u[0]-u[2])+(u[2]-u[1])*(h[0]-h[2]);
+        if(den>-1e-6f && den<1e-6f)continue;
+        ulo=uhi=u[0];hlo=hhi=h[0];
+        for(i=1;i<3;i++){
+            if(u[i]<ulo)ulo=u[i];
+            if(u[i]>uhi)uhi=u[i];
+            if(h[i]<hlo)hlo=h[i];
+            if(h[i]>hhi)hhi=h[i];
+        }
+        a0=(int)floorf(ulo*SOLID_SAMPLE);a1=(int)ceilf(uhi*SOLID_SAMPLE);
+        b0=(int)floorf(hlo*SOLID_SAMPLE);b1=(int)ceilf(hhi*SOLID_SAMPLE);
+        if(a0<-SOLID_HALF)a0=-SOLID_HALF;
+        if(a1>SOLID_HALF-1)a1=SOLID_HALF-1;
+        if(b0<0)b0=0;
+        if(b1>SOLID_H-1)b1=SOLID_H-1;
+        for(b=b0;b<=b1;b++)
+            for(a=a0;a<=a1;a++){
+                const float pu=((float)a+0.5f)/SOLID_SAMPLE,ph=((float)b+0.5f)/SOLID_SAMPLE;
+                const float w0=((h[1]-h[2])*(pu-u[2])+(u[2]-u[1])*(ph-h[2]))/den;
+                const float w1=((h[2]-h[0])*(pu-u[2])+(u[0]-u[2])*(ph-h[2]))/den;
+                const float w2=1.0f-w0-w1;
+                uint8_t *g=&grid[b*SOLID_W+a+SOLID_HALF];
+                if(*g || w0<0.0f || w1<0.0f || w2<0.0f)continue;
+                if(alpha(ctx,(int32_t)floorf(w0*s[0]+w1*s[1]+w2*s[2]),(int32_t)floorf(w0*t[0]+w1*t[1]+w2*t[2]))>=16)*g=1;
+            }
+    }
+}
+/* (room for one more solid) */
+static NitroGx3dTreeSolid *solid_more(TreeShape *sh,uint32_t *cap)
+{
+    if(sh->nsolids>=*cap){
+        NitroGx3dTreeSolid *more=realloc(sh->solids,(*cap=*cap?*cap*2u:32u)*sizeof(*more));
+        if(!more)return NULL;
+        sh->solids=more;
+    }
+    memset(&sh->solids[sh->nsolids],0,sizeof(sh->solids[0]));
+    return &sh->solids[sh->nsolids++];
+}
+/* (a tree's stretches across, its solids, from its grid) */
+static void solid_split(TreeShape *sh,uint32_t *cap,const int32_t foot[3],const uint8_t *grid,int32_t unit)
+{
+    uint8_t any[SOLID_W];
+    int a,b;
+    memset(any,0,sizeof(any));
+    for(b=0;b<SOLID_H;b++)
+        for(a=0;a<SOLID_W;a++)any[a]|=grid[b*SOLID_W+a];
+    for(a=0;a<SOLID_W;){
+        int end,gap;
+        float mid;
+        NitroGx3dTreeSolid *o;
+        if(!any[a]){a++;continue;}
+        for(end=a,gap=0;end+1<SOLID_W && gap<=SOLID_GAP;){
+            end++;
+            gap=any[end]?0:gap+1;
+        }
+        if(!any[end])end-=gap;   /* (end: its last opaque sample) */
+        mid=((float)(a+end+1)*0.5f-SOLID_HALF)/SOLID_SAMPLE;
+        if((o=solid_more(sh,cap))==NULL)return;
+        o->foot[0]=foot[0]+(int32_t)lroundf(mid*unit);
+        o->foot[1]=foot[1];
+        o->foot[2]=foot[2];
+        for(b=0;b<SOLID_H;b++){
+            int k;
+            for(k=a;k<=end;k++){
+                if(!grid[b*SOLID_W+k])continue;
+                {
+                    const float u=((float)k+0.5f-SOLID_HALF)/SOLID_SAMPLE-mid;
+                    const float r=(u<0.0f?-u:u)+0.5f/SOLID_SAMPLE;
+                    const unsigned q=r*4.0f>255.0f?255u:(unsigned)(r*4.0f+0.5f);
+                    if(q>o->radius[b/SOLID_SAMPLE])o->radius[b/SOLID_SAMPLE]=(uint8_t)q;
+                }
+            }
+        }
+        o->check=solid_check(o->radius);
+        a=end+1;
+    }
+}
+uint32_t NitroPort_Gx3dTreeSolids(NitroGx3dTreeLists *t,uint32_t shape,uint32_t texture,NitroGx3dTexAlpha alpha,
+                                  void *ctx,const NitroGx3dTreeSolid **out)
+{
+    TreeShape *sh;
+    if(out)*out=NULL;
+    if(!t || shape>=t->count || !alpha)return 0;
+    sh=&t->shape[shape];
+    if(!sh->solidSet || sh->solidTexture!=texture){
+        uint32_t i,j,n=0,cap=0,(*trees)[4]=NULL;   /* (a tree's first polygon, its polygons' check, its solids' first and end) */
+        uint8_t *grid=NULL;
+        free(sh->solids);
+        sh->solids=NULL;
+        sh->nsolids=0;
+        sh->solidSet=1;
+        sh->solidTexture=texture;
+        if(sh->npolys){
+            trees=calloc(sh->npolys,sizeof(*trees));
+            grid=malloc(SOLID_W*SOLID_H);
+        }
+        if(!trees || !grid){
+            free(trees);free(grid);
+            if(out)*out=NULL;
+            return 0;
+        }
+        /* (the trees: their feet, in the order they first come) */
+        for(i=0;i<sh->npolys;i++){
+            const TreePoly *p=&sh->polys[i];
+            if(p->fixed)continue;
+            for(j=0;j<n;j++)
+                if(!memcmp(sh->polys[trees[j][0]].base,p->base,sizeof(p->base)))break;
+            if(j==n){
+                trees[n][0]=i;
+                trees[n][1]=2166136261u;
+                n++;
+            }
+            trees[j][1]=solid_poly_check(p,trees[j][1]);
+        }
+        for(j=0;j<n;j++){
+            const int32_t *foot=sh->polys[trees[j][0]].base;
+            uint32_t k,m;
+            trees[j][2]=sh->nsolids;
+            /* (a tree just like one before: its solids again, where it stands) */
+            for(k=0;k<j && trees[k][1]!=trees[j][1];k++){
+            }
+            if(k<j){
+                const int32_t *was=sh->polys[trees[k][0]].base;
+                for(m=trees[k][2];m<trees[k][3];m++){
+                    NitroGx3dTreeSolid *o=solid_more(sh,&cap);
+                    if(!o)break;
+                    *o=sh->solids[m];
+                    o->foot[0]+=foot[0]-was[0];
+                    o->foot[1]=foot[1];
+                    o->foot[2]=foot[2];
+                }
+            }else{
+                memset(grid,0,SOLID_W*SOLID_H);
+                for(i=0;i<sh->npolys;i++){
+                    const TreePoly *p=&sh->polys[i];
+                    if(!p->fixed && !memcmp(p->base,foot,sizeof(p->base)))solid_poly(p,t->lift,alpha,ctx,grid);
+                }
+                solid_split(sh,&cap,foot,grid,t->lift);
+            }
+            trees[j][3]=sh->nsolids;
+        }
+        free(trees);free(grid);
+    }
+    if(out)*out=sh->solids;
+    return sh->nsolids;
 }
 static int32_t tree_fx(int64_t v)
 {
@@ -5315,319 +5487,6 @@ const void *NitroPort_Gx3dTreeCanopiesLit(NitroGx3dTreeLists *t,uint32_t shape,i
     if(bytes)*bytes=sh->litBytes;
     return sh->lit;
 }
-/* (a tree of a shape's shadows: its polygons sh->polys[first..end), the
- * lowest and the highest of them, its square, whether it can be seen) */
-typedef struct TreeCast { uint32_t first, end, key; int32_t low, tall, slow, stall, anchor; int hide; } TreeCast;
-/* What doesn't change with the sun, worked out once for the lists (it
- * was each time the sun moved, for every tree through every list's
- * polygons and trees: by a forest's block 13 million instructions a sun,
- * tens of ms on a 3DS, the game stopped 80 ms now and then, log 855d604a):
- * each polygon's tree's lowest leaves as the camera sees them, the lowest
- * of every list's polygons standing at its foot (a row's tops and bottoms
- * are two lists, one tree); and every list's trees' feet sorted by z,
- * then x, for the trees nearer the camera (tree_over). */
-typedef struct TreeFoot { int32_t x, z, low; uint32_t shape, poly; } TreeFoot;
-static int tree_foot_order(const void *a,const void *b)
-{
-    const TreeFoot *p=a,*q=b;
-    if(p->x!=q->x)return p->x<q->x?-1:1;
-    if(p->z!=q->z)return p->z<q->z?-1:1;
-    return 0;
-}
-static int tree_stand_order(const void *a,const void *b)
-{
-    const int32_t *p=a,*q=b;
-    if(p[1]!=q[1])return p[1]<q[1]?-1:1;
-    if(p[0]!=q[0])return p[0]<q[0]?-1:1;
-    return 0;
-}
-static void tree_prepare(NitroGx3dTreeLists *t)
-{
-    uint32_t s2,k,n=0,ns=0,a,b;
-    TreeFoot *feet;
-    if(t->prepared)return;
-    t->prepared=1;
-    for(s2=0;s2<t->count;s2++){n+=t->shape[s2].npolys;ns+=t->shape[s2].nstand;}
-    feet=malloc((n?n:1u)*sizeof(*feet));
-    for(s2=0,n=0;s2<t->count && feet;s2++){
-        TreeShape *o=&t->shape[s2];
-        for(k=0;k<o->npolys;k++){
-            TreePoly *q=&o->polys[k];
-            unsigned v;
-            int32_t low=0x7FFFFFFF;
-            q->anchor=0;
-            if(q->fixed || !q->n)continue;
-            for(v=0;v<q->n;v++)if(q->hs[v]<low)low=q->hs[v];
-            feet[n].x=q->base[0];feet[n].z=q->base[2];feet[n].low=low;feet[n].shape=s2;feet[n].poly=k;n++;
-        }
-    }
-    if(feet){
-        qsort(feet,n,sizeof(*feet),tree_foot_order);
-        for(a=0;a<n;a=b){
-            int32_t low=feet[a].low;
-            for(b=a;b<n && feet[b].x==feet[a].x && feet[b].z==feet[a].z;b++)if(feet[b].low<low)low=feet[b].low;
-            for(k=a;k<b;k++)t->shape[feet[k].shape].polys[feet[k].poly].anchor=low;
-        }
-        free(feet);
-    }
-    t->stands=malloc((ns?ns:1u)*sizeof(*t->stands));
-    if(!t->stands)return;
-    for(s2=0,ns=0;s2<t->count;s2++){
-        const TreeShape *o=&t->shape[s2];
-        for(k=0;k<o->nstand;k++){t->stands[ns][0]=o->stand[k][0];t->stands[ns][1]=o->stand[k][1];ns++;}
-    }
-    qsort(t->stands,ns,sizeof(*t->stands),tree_stand_order);
-    t->nstands=ns;
-}
-/* (a tree standing in front of the point x, z, nearer the camera: up to
- * TREE_OVER_FAR towards it and TREE_OVER_SIDE either side; not the one at
- * foot, the tree itself) */
-static int tree_over(const NitroGx3dTreeLists *t,int64_t x,int64_t z,const int32_t foot[3],int32_t unit)
-{
-    uint32_t lo=0,hi=t->nstands;
-    const int64_t far=z+(int64_t)TREE_OVER_FAR*unit,side=(int64_t)TREE_OVER_SIDE*unit;
-    while(lo<hi){
-        uint32_t mid=lo+(hi-lo)/2u;
-        if((int64_t)t->stands[mid][1]<=z)lo=mid+1u;
-        else hi=mid;
-    }
-    for(;lo<t->nstands && (int64_t)t->stands[lo][1]<far;lo++){
-        const int64_t qx=t->stands[lo][0]-x;
-        if(t->stands[lo][0]==foot[0] && t->stands[lo][1]==foot[2])continue;
-        if(qx<side && -qx<side)return 1;
-    }
-    return 0;
-}
-const void *NitroPort_Gx3dTreeShadows(NitroGx3dTreeLists *t,uint32_t shape,int32_t wayX,int32_t wayZ,int32_t stretch,
-                                      uint32_t *bytes)
-{
-    TreeShape *sh;
-    DlWriter wr;
-    uint32_t i,r,ntrees=0;
-    TreeCast *trees;
-    TreeParts ps;
-    int kind;
-    const int32_t unit=t?t->lift:0;
-    if(bytes)*bytes=0;
-    if(!t || shape>=t->count)return NULL;
-    sh=&t->shape[shape];
-    if(!sh->npolys || !sh->shadow)return NULL;
-    if(sh->sunSet && sh->sun[0]==wayX && sh->sun[1]==wayZ && sh->sun[2]==stretch){
-        if(bytes)*bytes=sh->trunkAt*4u;
-        return sh->trunkAt?sh->shadow:NULL;
-    }
-    sh->sun[0]=wayX;sh->sun[1]=wayZ;sh->sun[2]=stretch;
-    sh->sunSet=1;
-    tree_prepare(t);
-    sh->shadowBytes=0;
-    sh->groundBytes=0;
-    sh->nshadowPart=0;
-    sh->trunkAt=0;
-    sh->ntrunkPart=0;
-    /* A tree's shadow is the tree's own picture laid on the ground
-     * (2026-11-11, on a 3DS: "you are focusing on shapes instead of
-     * actually using the design of the tree to create the shadows"; the
-     * soft ovals before, a quad a tier, are gone): each of its standing
-     * polygons, its texture coordinates with it, its foot where the tree
-     * stands and its top the shadows' length times its height along the
-     * light's way. The renderer draws it with a softened copy of the
-     * texture's outline (port_gx3d_pica.c, mask_batch: the leaves'
-     * clusters and tiers are there, their pixel steps and thin tips
-     * rounded off, the edge soft; NitroPort_ShadowTreeMask), one colour
-     * from the stump out (no pool, no floor). Earlier the same polygons
-     * with the texture as it is: "the shape ... shouldnt be so edgy it
-     * should be more rounded", "blur it out a little more". Then its
-     * trunk's (painted on the ground under it, with no standing polygon
-     * of its own): a quad from TREE_TRUNK_BEHIND behind the trunk's
-     * middle to TREE_TRUNK_INTO into where its lowest layer's shadow
-     * begins, TREE_TRUNK_HALF either side, for one whose lowest layer is
-     * TREE_TRUNK_LOW to TREE_TRUNK_TOP up (a row's tops alone, higher, have
-     * their bottoms' list's trunks), drawn as a strip with soft sides from its
-     * vertices' colours alone (NITRO_GX3D_TAG_TRUNK: blob_batch; green
-     * across, 0 to 31 side to side; blue along, 16 at the trunk and 31 at
-     * the far end, where it fades under the layers'). After the layers',
-     * in the same list: NitroPort_Gx3dTreeTrunks. The shadows' length for
-     * a tree: TREE_LONGER (in 4ths) the sun's, no less than as long as the
-     * tree is tall, no more than twice ("the short shadows make the trees
-     * feel smaller"). */
-    stretch=stretch*TREE_LONGER/4;
-    if(stretch<4096)stretch=4096;
-    if(stretch>8192)stretch=8192;
-    trees=malloc(sh->npolys*sizeof(*trees));
-    if(!trees)return NULL;
-    /* The trees, in the list's order (a tree's polygons: the same foot) */
-    for(i=0;i<sh->npolys;){
-        TreeCast *c=&trees[ntrees];
-        const TreePoly *p=&sh->polys[i];
-        int64_t mx,mz,ex,ez;
-        uint32_t j=i,s2,k;
-        int overM=0,overE=0;
-        c->first=i;c->low=c->slow=0x7FFFFFFF;c->tall=0;c->stall=-0x7FFFFFFF;
-        for(;j<sh->npolys && sh->polys[j].base[0]==p->base[0] && sh->polys[j].base[2]==p->base[2];j++){
-            const TreePoly *q=&sh->polys[j];
-            if(q->fixed)continue;
-            for(k=0;k<q->n;k++){
-                if(q->h[k]>c->tall)c->tall=q->h[k];
-                if(q->h[k]<c->low)c->low=q->h[k];
-                if(q->hs[k]>c->stall)c->stall=q->hs[k];
-                if(q->hs[k]<c->slow)c->slow=q->hs[k];
-            }
-        }
-        c->end=i=j;
-        c->key=tree_cell(p->base,unit);
-        /* (where its shadow begins: its lowest leaves, of any of the
-         * model's lists standing there: a row's tops and its bottoms are
-         * two, one tree) */
-        c->anchor=c->slow;
-        for(j=c->first;j<c->end;j++)
-            if(!sh->polys[j].fixed && sh->polys[j].n && sh->polys[j].anchor<c->anchor)c->anchor=sh->polys[j].anchor;
-        c->hide=c->tall<5*unit;
-        if(!c->hide){
-            /* what can't be seen isn't sent: its shadow's middle and its
-             * tip behind trees nearer the camera */
-            const int32_t len=c->stall-c->anchor*TREE_ANCHOR/4;
-            mx=p->base[0]+(int64_t)wayX*stretch/4096*(len/2)/4096;mz=p->base[2]+(int64_t)wayZ*stretch/4096*(len/2)/4096;
-            ex=p->base[0]+(int64_t)wayX*stretch/4096*len/4096;ez=p->base[2]+(int64_t)wayZ*stretch/4096*len/4096;
-            overM=tree_over(t,mx,mz,p->base,unit);
-            overE=overM && tree_over(t,ex,ez,p->base,unit);
-            /* (and a quarter of the way along it: at a forest's edge a
-             * tree's shadow came out from under it onto open ground and
-             * ran in under the next trees, its middle and its tip: not
-             * sent, "some trees are not projecting any shadows",
-             * 2026-11-12) */
-            c->hide=overM && overE && tree_over(t,(p->base[0]+mx)/2,(p->base[2]+mz)/2,p->base,unit);
-        }
-        ntrees++;
-    }
-    memset(&wr,0,sizeof(wr));
-    wr.out=sh->shadow;
-    wr.cap=sh->shadowCap;
-    for(kind=0;kind<2;kind++){
-        TreePart *const base=sh->shadowPart?sh->shadowPart+sh->nshadowPart:NULL;
-        memset(&ps,0,sizeof(ps));
-        ps.part=base;
-        ps.max=base?sh->shadowPartMax-sh->nshadowPart:0u;
-        if(kind)dl_break(&wr);
-        for(r=0;r<ntrees;r++){
-            const TreeCast *c=&trees[r];
-            const TreePoly *p=&sh->polys[c->first];
-            int32_t xyz[TREE_VERTS][3];
-            uint32_t k,j,mode=1u;
-            const uint32_t red=31u;
-            int begun=0;
-            if(c->hide)continue;
-            if(kind){
-                /* its trunk's */
-                const int64_t half=(int64_t)TREE_TRUNK_HALF*unit,
-                              along[2]={-(int64_t)TREE_TRUNK_BEHIND*unit,
-                                        (int64_t)stretch*(c->slow-c->anchor*TREE_ANCHOR/4)/4096+(int64_t)TREE_TRUNK_INTO*unit};
-                if(c->low<TREE_TRUNK_LOW*unit || c->low>TREE_TRUNK_TOP*unit)continue;
-                for(k=0;k<4u;k++){
-                    const int64_t u=(k==1u||k==2u)?half:-half,d=along[k>=2u];
-                    xyz[k][0]=p->base[0]+tree_fx((int64_t)wayZ*u+(int64_t)wayX*d);
-                    xyz[k][1]=p->base[1]+t->lift;
-                    xyz[k][2]=p->base[2]+tree_fx(-(int64_t)wayX*u+(int64_t)wayZ*d);
-                    if(!dl_s16(xyz[k]))break;
-                }
-                if(k<4u)continue;
-                tree_part_begin(&ps,&wr,c->key);
-                dl_put(&wr,0x40u,&mode);
-                for(k=4u;k-->0u;){
-                    const uint32_t right=(k==1u||k==2u)?31u:0u,far=k>=2u?31u:16u;
-                    uint32_t rgb=16u|(right<<5)|(far<<10);
-                    dl_put(&wr,0x20u,&rgb);
-                    dl_vtx16(&wr,xyz[k]);
-                    tree_part_vertex(&ps,xyz[k]);
-                }
-                dl_put(&wr,0x41u,NULL);
-                continue;
-            }
-            /* its layers', laid down: across the tree goes across the
-             * light's way (z, -x: laid towards the camera, the tree's right
-             * stays on the right), up it along the way */
-            for(j=c->first;j<c->end;j++){
-                const TreePoly *q=&sh->polys[j];
-                const uint32_t want=q->n==4u?1u:0u;
-                unsigned ok=1;
-                if(q->fixed || q->n<3u)continue;
-                for(k=0;k<q->n;k++){
-                    const int64_t d=(int64_t)stretch*(q->hs[k]-c->anchor*TREE_ANCHOR/4)/4096;
-                    xyz[k][0]=p->base[0]+tree_fx((int64_t)wayZ*q->u[k]+(int64_t)wayX*d);
-                    xyz[k][1]=p->base[1]+t->lift;
-                    xyz[k][2]=p->base[2]+tree_fx(-(int64_t)wayX*q->u[k]+(int64_t)wayZ*d);
-                    if(!dl_s16(xyz[k]))ok=0;
-                }
-                if(!ok)continue;
-                if(begun && want!=mode){dl_put(&wr,0x41u,NULL);begun=0;}
-                if(!begun){
-                    tree_part_begin(&ps,&wr,c->key);
-                    mode=want;
-                    dl_put(&wr,0x40u,&mode);
-                    dl_put(&wr,0x20u,&red);
-                    begun=1;
-                }
-                /* (laid down, the polygon faces the other way: its vertices
-                 * the other way round, so it's drawn from above as the
-                 * tree's own is from the front) */
-                if(mode==1u){
-                    for(k=q->n;k-->0u;){
-                        uint32_t tc=((uint32_t)q->st[k][0]&0xFFFFu)|((uint32_t)q->st[k][1]<<16);
-                        dl_put(&wr,0x22u,&tc);
-                        dl_vtx16(&wr,xyz[k]);
-                        tree_part_vertex(&ps,xyz[k]);
-                    }
-                }else{
-                    unsigned f;
-                    for(f=1;f+1u<q->n;f++){
-                        const unsigned order[3]={0u,f+1u,f};
-                        for(k=0;k<3u;k++){
-                            const unsigned v=order[k];
-                            uint32_t tc=((uint32_t)q->st[v][0]&0xFFFFu)|((uint32_t)q->st[v][1]<<16);
-                            dl_put(&wr,0x22u,&tc);
-                            dl_vtx16(&wr,xyz[v]);
-                            tree_part_vertex(&ps,xyz[v]);
-                        }
-                    }
-                }
-            }
-            /* (a tree's list of vertices ends with the tree) */
-            if(begun)dl_put(&wr,0x41u,NULL);
-        }
-        tree_part_close(&ps,&wr);
-        if(!kind){
-            sh->trunkAt=wr.n;
-            sh->nshadowPart=ps.n;
-        }else{
-            sh->ntrunkPart=ps.n;
-        }
-    }
-    free(trees);
-    if(wr.full){
-        sh->trunkAt=0;sh->nshadowPart=0;sh->ntrunkPart=0;
-    }else{
-        sh->shadowBytes=wr.n*4u;
-    }
-    if(bytes)*bytes=sh->trunkAt*4u;
-    return sh->trunkAt?sh->shadow:NULL;
-}
-/* (see the header) */
-const void *NitroPort_Gx3dTreeTrunks(const NitroGx3dTreeLists *t,uint32_t shape,uint32_t *bytes)
-{
-    const TreeShape *sh;
-    if(bytes)*bytes=0;
-    if(!t || shape>=t->count)return NULL;
-    sh=&t->shape[shape];
-    if(!sh->sunSet || !sh->shadow || sh->shadowBytes<=sh->trunkAt*4u)return NULL;
-    if(bytes)*bytes=sh->shadowBytes-sh->trunkAt*4u;
-    return sh->shadow+sh->trunkAt;
-}
-const void *NitroPort_Gx3dTreeGround(const NitroGx3dTreeLists *t,uint32_t shape,uint32_t *bytes)
-{
-    if(bytes)*bytes=0;
-    if(!t || shape>=t->count || !t->shape[shape].sunSet || !t->shape[shape].groundBytes)return NULL;
-    if(bytes)*bytes=t->shape[shape].groundBytes;
-    return t->shape[shape].ground;
-}
 /* (on the game's thread) Nothing in a box of a list's coordinates can be
  * drawn: its corners all outside one side of the view the commands sent
  * so far make, by the sums skip_hidden_vertices passes over a list of
@@ -5660,38 +5519,11 @@ static int box_hidden(GeoState *g,const int32_t lo[3],const int32_t hi[3])
     }
     return !(behind && front);
 }
-/* (see the header) */
-uint32_t NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *t,uint32_t shape,int shadows)
+/* (the parts the view may see, those that follow one another in one go;
+ * the words sent) */
+static uint32_t send_parts(const uint32_t *list,const NitroGx3dPart *part,uint32_t n)
 {
-    const TreeShape *sh;
-    const uint32_t *list;
-    const TreePart *part;
-    uint32_t n,words,i,sent=0,from=0,to=0;
-    if(!t || shape>=t->count || shadows<0 || shadows>2)return 0;
-    sh=&t->shape[shape];
-    if(shadows?!sh->sunSet:!sh->litSet)return 0;
-    if(!shadows){
-        list=sh->lit;words=sh->litBytes/4u;part=sh->litPart;n=sh->nlitPart;
-    }else if(shadows==1){
-        list=sh->shadow;words=sh->trunkAt;part=sh->shadowPart;n=sh->nshadowPart;
-    }else{
-        list=sh->shadow?sh->shadow+sh->trunkAt:NULL;
-        words=sh->shadowBytes/4u>sh->trunkAt?sh->shadowBytes/4u-sh->trunkAt:0u;
-        part=sh->shadowPart?sh->shadowPart+sh->nshadowPart:NULL;n=sh->ntrunkPart;
-    }
-    if(!list || !words)return 0;
-    initialize();
-    /* (no parts, a command half sent, or polygons beside the view wanted:
-     * the list whole) */
-    if(!part || !n || sDec.need>0 || NitroPort_ShadowReachOn() || TAG_KEPT(sTagGame)){
-        NitroPort_GxFifoWords(list,words);
-        return words;
-    }
-    /* (the parts seen that follow one another, in one go; a part's place
-     * is in the whole list's words) */
-    if(shadows==2){
-        list=sh->shadow;
-    }
+    uint32_t i,sent=0,from=0,to=0;
     for(i=0;i<n;i++){
         if(box_hidden(sResults,part[i].lo,part[i].hi))continue;
         if(to!=part[i].at){
@@ -5703,6 +5535,26 @@ uint32_t NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *t,uint32_t shape,int s
     }
     if(to>from)NitroPort_GxFifoWords(list+from,to-from);
     return sent;
+}
+/* (see the header) */
+uint32_t NitroPort_Gx3dTreeSend(const NitroGx3dTreeLists *t,uint32_t shape,int shadows)
+{
+    const TreeShape *sh;
+    if(!t || shape>=t->count || shadows!=0)return 0;
+    sh=&t->shape[shape];
+    if(!sh->litSet)return 0;
+    return NitroPort_Gx3dSendParts(sh->lit,sh->litBytes/4u,sh->litPart,sh->nlitPart);
+}
+/* (see the header) */
+uint32_t NitroPort_Gx3dSendParts(const uint32_t *list,uint32_t words,const NitroGx3dPart *part,uint32_t n)
+{
+    if(!list || !words)return 0;
+    initialize();
+    if(!part || !n || sDec.need>0 || NitroPort_ShadowReachOn() || TAG_KEPT(sTagGame)){
+        NitroPort_GxFifoWords(list,words);
+        return words;
+    }
+    return send_parts(list,part,n);
 }
 /* (see the header) */
 typedef struct HullPoint { int64_t x,z; int32_t y; } HullPoint;
@@ -6299,4 +6151,68 @@ void NitroPort_Gx3dRefreshStatus(void)
     RECORD(6,NULL,0);
     initialize();
     refresh_status(sResults);
+}
+/* (see the header) */
+uint32_t NitroPort_Gx3dListTriangles(const void *const *lists,const uint32_t *bytes,uint32_t count,int32_t flatY,
+                                     int32_t (*out)[3][3],uint32_t max)
+{
+    uint32_t i,n=0;
+    int32_t (*v)[3]=NULL;
+    uint32_t vcap=0;
+    if(!lists || !bytes || !out || !max)return 0;
+    for(i=0;i<count && n<max;i++){
+        DlInfo *info;
+        uint32_t o,run=0,type=0,inRun=0,nv=0;
+        if(!lists[i] || bytes[i]<4u || (bytes[i]&3u))continue;
+        info=dl_survey(lists[i],bytes[i]/4u,3u);
+        if(!info)continue;
+        if(flatY>0){
+            int32_t top=0;
+            for(o=0;o<info->nops;o++){
+                const unsigned op=info->ops[o]&255u;
+                if(op>=0x23u && op<=0x28u && info->xyz[o][1]>top)top=info->xyz[o][1];
+            }
+            /* (a shape lying flat on the ground: its painted shadow) */
+            if(top<=flatY){dl_free(info);continue;}
+        }
+        for(o=0;o<=info->nops && n<max;o++){
+            const unsigned op=o<info->nops?info->ops[o]&255u:0x41u;
+            if(op>=0x23u && op<=0x28u){
+                if(!inRun)continue;
+                if(nv>=vcap){
+                    void *m=realloc(v,(vcap=vcap?vcap*2u:256u)*sizeof(*v));
+                    if(!m){dl_free(info);free(v);return n;}
+                    v=m;
+                }
+                v[nv][0]=info->xyz[o][0];v[nv][1]=info->xyz[o][1];v[nv][2]=info->xyz[o][2];
+                nv++;
+                continue;
+            }
+            if(op!=0x40u && op!=0x41u)continue;
+            if(inRun){
+                /* (the run's polygons as triangles: triangles, quads, strips) */
+                const uint32_t m=nv-run;
+                uint32_t k;
+                static const uint8_t quadStrip[4]={0,1,3,2};
+                const uint32_t per=type==0u?3u:type==1u?4u:type==2u?3u:4u;
+                const uint32_t step=type==0u?3u:type==1u?4u:type==2u?1u:2u;
+                for(k=0;k+per<=m && n<max;k+=step){
+                    uint32_t idx[4],q,t;
+                    for(q=0;q<per;q++)idx[q]=run+k+(type==3u?quadStrip[q]:q);
+                    for(t=0;t+2u<per && n<max;t++){
+                        const uint32_t a=idx[0],b=idx[t+1u],c=idx[t+2u];
+                        for(q=0;q<3u;q++){
+                            out[n][0][q]=v[a][q];out[n][1][q]=v[b][q];out[n][2][q]=v[c][q];
+                        }
+                        n++;
+                    }
+                }
+            }
+            inRun=op==0x40u;
+            if(inRun){type=info->ops[o]>>8;type=((const uint32_t *)lists[i])[type]&3u;run=nv;}
+        }
+        dl_free(info);
+    }
+    free(v);
+    return n;
 }

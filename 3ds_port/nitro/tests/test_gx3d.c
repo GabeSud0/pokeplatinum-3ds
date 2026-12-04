@@ -8,6 +8,7 @@
 #include <nitro_port_gx3d.h>
 #include <nitro_port_gx3d_vertex.h>
 #include <nitro_port_shadow.h>
+#include <nitro_port_shademap.h>
 #include <nitro_port_wide.h>
 #include <math.h>
 #include <stdint.h>
@@ -468,6 +469,49 @@ static void test_tags(void)
     }
     NitroPort_Gx3dSetInterpolation(0);
     NitroPort_SetGroundShadows(0);
+}
+/* NitroPort_Gx3dDim: the colours of the polygons after it darkened (a
+ * character standing in a shadow), in the stream's order, the in-between
+ * scene's too; nothing with the sun shadows off. White, times 64, 255 and
+ * 128 255ths: red 8, green 31, blue 16 of 31. */
+static void dimmed_quads(int dx)
+{
+    const uint32_t opaque=(3u<<6)|(31u<<16);
+    quad_at(-4000+dx,opaque);
+    NitroPort_Gx3dDim(0x80FF40u);
+    quad_at(-1500+dx,opaque);
+    NitroPort_Gx3dDim(0);
+    quad_at(1000+dx,opaque);
+    swap_done();
+}
+static void test_dim(void)
+{
+    static const uint16_t want[6]={0x7FFF,0x7FFF,(16u<<10)|(31u<<5)|8u,(16u<<10)|(31u<<5)|8u,0x7FFF,0x7FFF};
+    const NitroGx3dScene *scene,*mid;
+    unsigned matched=0,polygons=0;
+    size_t i,k;
+    reset_geometry();
+    NitroPort_SetGroundShadows(1);
+    NitroPort_Gx3dSetInterpolation(1);
+    swap_done();
+    dimmed_quads(0);
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene && scene->count==6);
+    if(scene && scene->count==6)
+        for(i=0;i<6;i++)for(k=0;k<3;k++)CHECK((scene->triangles[i].v[k].color&0x7FFFu)==want[i]);
+    dimmed_quads(200);
+    mid=NitroPort_Gx3dMidScene(&matched,&polygons);
+    CHECK(mid && mid->count==6);
+    if(mid && mid->count==6)
+        for(i=0;i<6;i++)for(k=0;k<3;k++)CHECK((mid->triangles[i].v[k].color&0x7FFFu)==want[i]);
+    NitroPort_Gx3dSetInterpolation(0);
+    NitroPort_SetGroundShadows(0);
+    /* (off: as they are) */
+    dimmed_quads(0);
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene && scene->count==6);
+    if(scene && scene->count==6)
+        for(i=0;i<6;i++)for(k=0;k<3;k++)CHECK((scene->triangles[i].v[k].color&0x7FFFu)==0x7FFFu);
 }
 /* The marks only with the sun shadows on (NitroPort_SetGroundShadows): off,
  * nothing is marked or kept. With a mark set, the game's box tests pass
@@ -2822,16 +2866,13 @@ static void test_shadow_pieces(void)
 static void test_tree_lists(void)
 {
     static uint32_t cmds[600],trees[600],tops[100],bottoms[100],whole[900];
-    static TreeCorner raw[400],cut[400],sh[400],gr[100];
-    const void *ground;
-    uint32_t ng=0;
-    unsigned gn;
+    static TreeCorner raw[400],cut[400],sh[400];
     const void *lists[3];
     uint32_t bytes[3],nb=0,ns=0,nt=0,nsh=0,nsh2=0;
     const uint32_t both=(3u<<6)|(31u<<16);
-    const void *canopy,*stumps,*tail,*shadow,*again;
+    const void *canopy,*stumps,*tail;
     NitroGx3dTreeLists *t;
-    unsigned c=0,i,k,nraw,ncut,n,front=0,back=0;
+    unsigned c=0,i,k,nraw,ncut,n;
     /* two trees 32 units apart (a unit 64): three layers leaning back
      * and a stump flat on the ground (58 up) each */
     cmds[c++]=0x40;cmds[c++]=1;
@@ -2894,95 +2935,11 @@ static void test_tree_lists(void)
         for(i=0;i<n;i++)CHECK(abs(cut[i].y-58)<=8);
     }
     /* a list with no flat polygon: drawn as it is (no canopies or stumps
-     * of its own), its tail and its shadows all the same */
+     * of its own), its tail all the same */
     CHECK(!NitroPort_Gx3dTreeCanopies(t,1,&nb) && !nb && !NitroPort_Gx3dTreeStumps(t,1,&ns) && !ns);
     CHECK(NitroPort_Gx3dTreeTail(t,1,&nt) && nt);
     CHECK(NitroPort_Gx3dTreeCanopies(t,2,&nb) && NitroPort_Gx3dTreeStumps(t,2,&ns));
-    CHECK(!NitroPort_Gx3dTreeCanopies(t,3,&nb) && !NitroPort_Gx3dTreeShadows(t,3,0,4096,4096,&nb));
-
-    /* The shadows: each tree's own layers laid on the ground with their
-     * texture coordinates (the renderer draws them with a softened copy
-     * of the texture's outline), red 31, a unit above the ground. The
-     * light going towards the camera (+z), the sun's shadows half as long
-     * as what casts them is tall: a tree's as long as it is (no shorter).
-     * A layer's corner: as far across as it is from the tree's middle,
-     * as far along as it is above the tree's lowest leaves as the camera
-     * sees them (its height and how far back it leans, TREE_SEEN_BACK,
-     * half of it: "the shadow doesnt look like the tree" by the height
-     * alone), from the trunk ("like if it was floting" where it began
-     * where the lowest leaves' falls): the lowest layer, leaning back,
-     * 0 to 1893; texels as the layer's own (22 to 62 across, 64 at its
-     * foot to 44.5 at its top). No pools, no floors: no ground list. */
-    shadow=NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh);
-    CHECK(shadow && nsh && !(nsh&3u) && !NitroPort_Gx3dTreeGround(t,0,&ng) && !ng);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==36);
-    for(i=0;i<2;i++){
-        int x=-2048+2048*(int)i;
-        CHECK(tree_st(sh,n,x-1280,122,0,22.0f,64.0f) && tree_st(sh,n,x+1280,122,0,62.0f,64.0f) &&
-              tree_st(sh,n,x+1280,122,1893,62.0f,44.5f) && tree_st(sh,n,x-1280,122,1893,22.0f,44.5f));
-        CHECK(tree_st(sh,n,x-1056,122,476,0.0f,30.0f) && tree_st(sh,n,x+704,122,2304,22.0f,51.44f));
-        CHECK(tree_rgb(sh,n,x-1280,122,0,31,0,0));
-    }
-    /* the same sun: the same list, not made again */
-    again=NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh2);
-    CHECK(again==shadow && nsh2==nsh);
-    /* (the sun's as long: the tree's half as long again) */
-    shadow=NitroPort_Gx3dTreeShadows(t,0,0,4096,4096,&nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(tree_has(sh,n,-2048-1280,122,0) && !tree_has(sh,n,-2048-1280,122,1893) &&
-          tree_has(sh,n,-2048-1280,122,2840));
-    /* the light to the right: turned with it (the tree's left towards the
-     * camera) */
-    shadow=NitroPort_Gx3dTreeShadows(t,0,4096,0,2048,&nsh);
-    CHECK(shadow && nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==36);
-    CHECK(tree_st(sh,n,-2048,122,1280,22.0f,64.0f) && tree_st(sh,n,-2048+1893,122,-1280,62.0f,44.5f));
-
-    /* Their trunks' (NitroPort_Gx3dTreeTrunks, after the layers'): a quad
-     * a tree from 2 units behind the trunk's middle to 6 into where its
-     * lowest layer's shadow begins (at the trunk: 384), 3 units either side;
-     * green across, blue 16 at the trunk and 31 at the far end, red 16. */
-    {
-        const void *trunks;
-        uint32_t ntr=0;
-        shadow=NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh);
-        trunks=NitroPort_Gx3dTreeTrunks(t,0,&ntr);
-        CHECK(trunks && ntr && !(ntr&3u) && (const uint8_t *)trunks>=(const uint8_t *)shadow+nsh);
-        tree_view();
-        n=tree_scene(trunks,ntr,both,sh,400);
-        CHECK(n==12);
-        for(i=0;i<2;i++){
-            int x=-2048+2048*(int)i;
-            CHECK(tree_rgb(sh,n,x-192,122,-128,16,0,16) && tree_rgb(sh,n,x+192,122,-128,16,31,16) &&
-                  tree_rgb(sh,n,x+192,122,384,16,31,31) && tree_rgb(sh,n,x-192,122,384,16,0,31));
-        }
-        CHECK(!NitroPort_Gx3dTreeTrunks(t,3,&ntr) && !ntr && !NitroPort_Gx3dTreeTrunks(NULL,0,&ntr));
-    }
-
-    /* a row: a tree each 32 units, each from the stump under it (another
-     * list's), from its lowest leaves, the bottoms' (in another list), as
-     * the camera sees them: its tops' 520 to 1978, its bottoms' 0 to 1456;
-     * the bottoms'
-     * trunks, not the tops' alone (17.8 units up) */
-    shadow=NitroPort_Gx3dTreeShadows(t,1,0,4096,2048,&nsh);
-    CHECK(shadow && nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==12);
-    CHECK(tree_has(sh,n,-2048,122,520) && tree_has(sh,n,0,122,1978) && tree_has(sh,n,2048,122,520) &&
-          tree_has(sh,n,2048,122,1978));
-    CHECK(!NitroPort_Gx3dTreeTrunks(t,1,&nb) && !nb);
-    shadow=NitroPort_Gx3dTreeShadows(t,2,0,4096,2048,&nsh);
-    CHECK(shadow && nsh);
-    tree_view();
-    n=tree_scene(shadow,nsh,both,sh,400);
-    CHECK(n==12 && tree_has(sh,n,-2048,122,0) && tree_has(sh,n,2048,122,1456));
-    CHECK(NitroPort_Gx3dTreeTrunks(t,2,&nb) && nb);
+    CHECK(!NitroPort_Gx3dTreeCanopies(t,3,&nb));
 
     /* the layers with their far side shaded: none for a list with COLOR
      * commands of its own; else the list's standing polygons again, a
@@ -3076,19 +3033,6 @@ static void test_tree_lists(void)
             CHECK(n==72 && tree_red(sh,n,-1280,406,630)>tree_red(sh,n,1280,406,630) && tree_red(sh,n,1280,406,630)>=8 &&
                   tree_red(sh,n,-704,2650,-1024)>tree_red(sh,n,704,2650,-1024) &&
                   tree_red(sh,n,704,2650,-1024)>=tree_red(sh,n,-1280,406,630));
-            shadow=NitroPort_Gx3dTreeShadows(f,0,3547,2048,2048,&nsh);
-            CHECK(shadow && nsh);
-            tree_view();
-            n=tree_scene(shadow,nsh,both,sh,400);
-            /* (the lowest layer's left corner at its foot, at the trunk:
-             * 0.5 x -1280 to the right, 0.866 x 1280 towards the camera) */
-            CHECK(tree_has(sh,n,2048-640,122,1108));
-            CHECK(!tree_has(sh,n,-640,122,1108));
-            shadow=NitroPort_Gx3dTreeShadows(f,0,-3547,2048,2048,&nsh);
-            tree_view();
-            n=tree_scene(shadow,nsh,both,sh,400);
-            CHECK(tree_has(sh,n,-640,122,-1108));
-            CHECK(!tree_has(sh,n,2048-640,122,-1108));
             NitroPort_Gx3dFreeTreeLists(f);
         }
     }
@@ -3137,41 +3081,19 @@ static void test_tree_lists(void)
             NitroPort_Gx3dFreeTreeLists(f);
         }
     }
-    /* (however long the sun's: a tree's no more than twice its height) */
-    CHECK(NitroPort_Gx3dTreeShadows(t,1,0,4096,4096*40,&nsh)!=NULL && nsh);
-
-    /* facing: seen from above and behind (the field's camera: the
-     * screen's up is the world's up and away), whichever side of the
-     * trees' own layers is drawn, that side of their shadows is */
-    {
-        unsigned side;
-        shadow=NitroPort_Gx3dTreeShadows(t,0,3547,2048,2048,&nsh);
-        canopy=NitroPort_Gx3dTreeCanopies(t,0,&nb);
-        for(side=1;side<=2;side++){
-            unsigned drawn,laid;
-            tree_view();
-            drawn=tree_scene(canopy,nb,(side<<6)|(31u<<16),cut,400);
-            laid=tree_scene(shadow,nsh,(side<<6)|(31u<<16),sh,400);
-            CHECK((drawn==36 && laid==36) || (drawn==0 && laid==0));
-            if(drawn)front++;else back++;
-        }
-        CHECK(front==1 && back==1);
-    }
     /* Sent in parts (NitroPort_Gx3dTreeSend): the trees of a square of
      * the map (128 units a side: the tree at -32 units in one, the one at
      * 0 in the next) together, and a part the view can't see not sent.
      * All in view: every word, the scene as the whole list's. The view
      * moved 66 units to the right (the tree at -32 beyond its left side,
      * the other's left half in it): its part only, the scene still as
-     * the whole list's there. Moved right away: nothing. The lit layers
-     * the same (a row's two trees, at -16 and 16 units). */
+     * the whole list's there. Moved right away: nothing. (The lit layers:
+     * a row's two trees, at -16 and 16 units; the shadows the shade map's.) */
     {
         static TreeCorner part[400];
-        unsigned kind;
-        for(kind=0;kind<2u;kind++){
-            const void *list=kind?NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh)
-                                 :NitroPort_Gx3dTreeCanopiesLit(t,1,0,4096,&nsh);
-            const uint32_t shape=kind?0u:1u,mark=kind?NITRO_GX3D_TAG_SHADE:NITRO_GX3D_TAG_CANOPY;
+        {
+            const void *list=NitroPort_Gx3dTreeCanopiesLit(t,1,0,4096,&nsh);
+            const uint32_t shape=1u,mark=NITRO_GX3D_TAG_CANOPY;
             int move;
             CHECK(list && nsh);
             for(move=0;move<3;move++){
@@ -3183,7 +3105,7 @@ static void test_tree_lists(void)
                 tree_view_at(dx);
                 NitroPort_GxDirectWrite(0x29,both);
                 NitroPort_Gx3dTag(mark);
-                sent=NitroPort_Gx3dTreeSend(t,shape,(int)kind);
+                sent=NitroPort_Gx3dTreeSend(t,shape,0);
                 np=tree_scene(NULL,0,both,part,400);
                 NitroPort_Gx3dTag(0);
                 CHECK(np==n);
@@ -3196,28 +3118,9 @@ static void test_tree_lists(void)
                 if(move==2)CHECK(!sent && !n);
             }
         }
-        /* (the trunks' the same: all of them in view, none moved away) */
-        {
-            uint32_t ntr=0;
-            unsigned np;
-            NitroPort_Gx3dTreeShadows(t,0,0,4096,2048,&nsh);
-            CHECK(NitroPort_Gx3dTreeTrunks(t,0,&ntr) && ntr);
-            tree_view_at(0);
-            NitroPort_GxDirectWrite(0x29,both);
-            NitroPort_Gx3dTag(NITRO_GX3D_TAG_TRUNK);
-            CHECK(NitroPort_Gx3dTreeSend(t,0,2)==ntr/4u);
-            np=tree_scene(NULL,0,both,sh,400);
-            CHECK(np==12);
-            tree_view_at(-40000);
-            NitroPort_GxDirectWrite(0x29,both);
-            CHECK(NitroPort_Gx3dTreeSend(t,0,2)==0u);
-            np=tree_scene(NULL,0,both,sh,400);
-            NitroPort_Gx3dTag(0);
-            CHECK(np==0);
-            CHECK(!NitroPort_Gx3dTreeSend(t,0,3));
-        }
         /* (none made for that shape: nothing sent) */
-        CHECK(!NitroPort_Gx3dTreeSend(t,3,0) && !NitroPort_Gx3dTreeSend(NULL,0,1) && !NitroPort_Gx3dTreeSend(t,9,1));
+        CHECK(!NitroPort_Gx3dTreeSend(t,3,0) && !NitroPort_Gx3dTreeSend(NULL,0,0) && !NitroPort_Gx3dTreeSend(t,9,0) &&
+              !NitroPort_Gx3dTreeSend(t,1,1) && !NitroPort_Gx3dTreeSend(t,1,2));
     }
     NitroPort_Gx3dFreeTreeLists(t);
     NitroPort_Gx3dFreeTreeLists(NULL);
@@ -3709,7 +3612,7 @@ static void test_wall_tint(void)
     }
     CHECK(NITRO_GX3D_TAG_IS_WALLS(NITRO_GX3D_TAG_WALLS|(127u<<16)|(64u<<8)) && !NITRO_GX3D_TAG_IS_WALLS(NITRO_GX3D_TAG_CANOPY) &&
           !NITRO_GX3D_TAG_IS_WALLS(NITRO_GX3D_TAG_GROUND) && !NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_WALLS));
-    CHECK(NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_TRUNK) && NITRO_GX3D_TAG_IS_DRAW(NITRO_GX3D_TAG_TRUNK));
+    CHECK(NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_GROUND) && NITRO_GX3D_TAG_IS_SHADE(NITRO_GX3D_TAG_RIM) && NITRO_GX3D_TAG_IS_DRAW(NITRO_GX3D_TAG_RIM));
     /* The in-between scenes the same: a wall in two scenes, moved a little,
      * the light to the right: the scene between has it 5, 5, 6 too (first
      * as recorded, untinted: every other frame unshaded, a flicker) */
@@ -3751,6 +3654,258 @@ static void test_wall_tint(void)
         NitroPort_Gx3dSetInterpolation(0);
     }
     NitroPort_SetGroundShadows(0);
+}
+
+/* The shade map (port_shademap.c): a box's columns from its list
+ * (NitroPort_Gx3dListTriangles), its shade on flat ground for a light
+ * going to +x, one unit along for each unit down. */
+/* (a clock a tick on at each look: NitroPort_ShadeSetLimit) */
+static uint64_t sFakeTicks;
+static uint64_t fake_ticks(void) { return sFakeTicks++; }
+static int shade_ground(void *ctx, int32_t hint, int32_t x, int32_t z, int32_t *y)
+{
+    (void)ctx; (void)hint; (void)x; (void)z;
+    *y = 0;
+    return 1;
+}
+/* (a ledge: the ground 8 units lower past x = *ctx) */
+static int shade_ledge(void *ctx, int32_t hint, int32_t x, int32_t z, int32_t *y)
+{
+    (void)hint; (void)z;
+    *y = x > *(const int32_t *)ctx ? -8 * 4096 : 0;
+    return 1;
+}
+static uint32_t box_list(uint32_t *w, int32_t top)
+{
+    /* (x and z -1..1 in the list's units, 4096 to one: -2..2 world units
+     * at posScale 2; y 0..top) */
+    static const int corners[5][4][3] = {
+        { {-1,0,-1},{1,0,-1},{1,1,-1},{-1,1,-1} }, { {-1,0,1},{1,0,1},{1,1,1},{-1,1,1} },
+        { {-1,0,-1},{-1,0,1},{-1,1,1},{-1,1,-1} }, { {1,0,-1},{1,0,1},{1,1,1},{1,1,-1} },
+        { {-1,1,-1},{1,1,-1},{1,1,1},{-1,1,1} },
+    };
+    uint32_t n = 0;
+    int f, v;
+    w[n++] = 0x40u; w[n++] = 1u;   /* BEGIN_VTXS, quads */
+    for (f = 0; f < 5; f++)
+        for (v = 0; v < 4; v++) {
+            const int32_t x = corners[f][v][0] * 4096, y = corners[f][v][1] * top, z = corners[f][v][2] * 4096;
+            w[n++] = 0x23u;
+            w[n++] = ((uint32_t)x & 0xFFFFu) | ((uint32_t)y << 16);
+            w[n++] = (uint32_t)z & 0xFFFFu;
+        }
+    w[n++] = 0x41u;
+    return n;
+}
+static void test_shade_map(void)
+{
+    static uint32_t list[128], flat[128];
+    static int32_t tris[16][3][3];
+    const void *lists[1] = { list }, *flats[1] = { flat };
+    uint32_t bytes[1], flatBytes[1], words = 0;
+    const int32_t way[3] = { 4096, 0, 4096 };
+    const int32_t at = 100 * 4096;
+    int32_t origin[3];
+    int i;
+
+    /* (16 world units tall, 4 across: the list's units are half a world unit at posScale 2) */
+    bytes[0] = box_list(list, 8 * 4096 - 1) * 4u;
+    flatBytes[0] = box_list(flat, 1024) * 4u;
+    CHECK(NitroPort_Gx3dListTriangles(lists, bytes, 1, 0, tris, 16) == 10);
+    CHECK(tris[0][0][0] == -4096 && tris[0][0][1] == 0 && tris[0][0][2] == -4096);
+    CHECK(NitroPort_Gx3dListTriangles(flats, flatBytes, 1, 2048, tris, 16) == 0);   /* (lying flat: left out) */
+
+    NitroPort_ShadeReset();
+    NitroPort_ShadeFrame(at, at, way);
+    CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+    CHECK(!NitroPort_ShadeCaster(flat, flats, flatBytes, 1, 2 * 4096, 2048, at + 64 * 4096, 0, at, 4096, 4096, 4096));
+    for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+    }
+    CHECK(NitroPort_ShadeList(&words, origin) != NULL && words > 0);
+    CHECK(NitroPort_ShadeAt(at, at) == 255);                  /* (under it) */
+    CHECK(NitroPort_ShadeAt(at + 4 * 4096, at) == 255);       /* (beside it, the light's way) */
+    CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);        /* (past its top's reach) */
+    CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);         /* (the sun's side) */
+    CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+    /* (the list's shade as a texture: quads with texture coordinates, no
+     * COLORs; drawn marked NitroPort_ShadeTag, its slot's texels a full
+     * shadow's grey under the box and none past its reach; the A8 tiles
+     * the same texels, rows bottom up) */
+    {
+        static uint8_t tiled[NITRO_SHADE_TEX_SIZE * NITRO_SHADE_TEX_SIZE];
+        const uint32_t *l = NitroPort_ShadeList(&words, origin);
+        const uint32_t tag = NitroPort_ShadeTag();
+        const int ix = (at - origin[0]) / 4096 * NITRO_SHADE_PER_TILE / 16, iz = (at - origin[2]) / 4096 * NITRO_SHADE_PER_TILE / 16;
+        const int far = ix + 20 * NITRO_SHADE_PER_TILE / 16;
+        const uint8_t *tx;
+        uint32_t version = 0, k, texcoords = 0, colors = 0;
+        for (k = 0; l && k < words; k++) {
+            if (l[k] == 0x23222322u) texcoords++;
+            if (l[k] == 0x23202320u) colors++;
+        }
+        CHECK(texcoords > 0 && colors == 0);
+        CHECK(NITRO_GX3D_TAG_IS_SHADEMAP(tag) && NITRO_GX3D_TAG_IS_SHADE(tag) && NITRO_GX3D_TAG_IS_DRAW(tag) &&
+              !NITRO_GX3D_TAG_IS_WALLS(tag) && !NITRO_GX3D_TAG_IS_PROP(tag) && !NITRO_GX3D_TAG_IS_SHADEMAP(NITRO_GX3D_TAG_RIM));
+        tx = NitroPort_ShadeTexels(NITRO_GX3D_TAG_SHADEMAP_SLOT(tag), &version);
+        CHECK(tx != NULL && version == NITRO_GX3D_TAG_SHADEMAP_VERSION(tag) && version > 0);
+        CHECK(NitroPort_ShadeTexels(2, NULL) == NULL);
+        if (tx) {
+            const unsigned w = NITRO_SHADE_TEX_SIZE, row = w - 1u - (unsigned)iz;
+            CHECK(tx[iz * NITRO_SHADE_N + ix] == (255 * NITRO_SHADE_GREY + 15) / 31 && tx[iz * NITRO_SHADE_N + far] == 0);
+            memset(tiled, 0xAA, sizeof(tiled));
+            NitroPort_ShadeTileA8(NITRO_GX3D_TAG_SHADEMAP_SLOT(tag), tiled);
+            CHECK(tiled[(row & ~7u) * w + ((unsigned)ix & ~7u) * 8u +
+                        (((unsigned)ix & 1u) | ((row & 1u) << 1) | (((unsigned)ix & 2u) << 1) | ((row & 2u) << 2) |
+                         (((unsigned)ix & 4u) << 2) | ((row & 4u) << 3))] == tx[iz * NITRO_SHADE_N + ix]);
+            CHECK(tiled[w * w - 1u] == 0 && tiled[0] == 0);
+        }
+    }
+    /* (the player gone on 9 tiles: the grid moves, what it had kept moved
+     * with it; the same shade where it was) */
+    {
+        const int32_t far = at + 9 * 16 * 4096;
+        NitroPort_ShadeFrame(far, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        CHECK(NitroPort_ShadeAt(at, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);
+        CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+        CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 20 * 4096, at) == 0);
+    }
+    /* (a little work a frame: a caster done a row of its box at a time,
+     * the same shade in the end) */
+    {
+        int frames = 0;
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        while (frames < 1000 && !NitroPort_ShadeWork(shade_ground, NULL, 50)) frames++;
+        CHECK(frames > 3 && frames < 1000);
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0 && NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+    }
+    /* (a map just come to, a little work a frame: the caster near the
+     * player first and shown alone, then the one 20 tiles off with it) */
+    {
+        const int32_t off = at + 20 * 16 * 4096;
+        int frames = 0;
+        NitroPort_ShadeReset();
+        for (frames = 0; frames < 20; frames++) NitroPort_ShadeFrame(at, at, way);   /* (a while since the last list) */
+        frames = 0;
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, off, 0, at, 4096, 4096, 4096));
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        /* (each frame as the game's: the player, the casters seen) */
+#define NEAR_FRAME()                                                                                          \
+    (NitroPort_ShadeFrame(at, at, way),                                                                       \
+     NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, off, 0, at, 4096, 4096, 4096),                 \
+     NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096),                  \
+     NitroPort_ShadeWork(shade_ground, NULL, 50))
+        while (frames < 1000 && !NEAR_FRAME()) frames++;
+        CHECK(frames < 1000 && NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(off, at) == 0);
+        for (frames = 0; frames < 1000 && !NEAR_FRAME(); frames++) {
+        }
+#undef NEAR_FRAME
+        CHECK(frames > 0 && frames < 1000 && NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(off, at) == 255);
+    }
+    /* (a time limit: a big budget, but the clock past the limit after a
+     * slice of it; more frames, the same shade in the end; no limit, no
+     * clock again after) */
+    {
+        int frames = 0;
+        NitroPort_ShadeSetClock(fake_ticks);
+        NitroPort_ShadeSetLimit(1);
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        while (frames < 1000 && !NitroPort_ShadeWork(shade_ground, NULL, 100000)) frames++;
+        CHECK(frames > 3 && frames < 1000);
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0 && NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+        NitroPort_ShadeSetLimit(0);
+        NitroPort_ShadeSetClock(NULL);
+        NitroPort_ShadeTimes(NULL, NULL, NULL);
+    }
+    /* (a caster gone, its map let go: its shade taken off, the other's
+     * where they met kept) */
+    {
+        const int32_t other = at + 40 * 4096;
+        int f;
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, other, 0, at, 4096, 4096, 4096));
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        CHECK(NitroPort_ShadeAt(other + 4 * 4096, at) == 255);
+        for (f = 0; f < 70; f++) {
+            NitroPort_ShadeFrame(at, at, way);
+            CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+            NitroPort_ShadeWork(shade_ground, NULL, 100000);
+        }
+        CHECK(NitroPort_ShadeAt(other + 4 * 4096, at) == 0);
+        CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
+    }
+    /* (a character standing there darkened as a building in another's
+     * shadow is, by how strong the sun is; in the sun not at all) */
+    {
+        const NitroShadowSun sun = { 45.0f, 90.0f };
+        NitroPort_SetGroundShadows(1);
+        NitroPort_SetSunNow(&sun, 1.0f);
+        CHECK(NitroPort_ShadeDim(255) == (155u | 160u << 8 | 183u << 16));
+        CHECK(NitroPort_ShadeDimAt(at, at) == NitroPort_ShadeDim(255));
+        CHECK(NitroPort_ShadeDimAt(at - 6 * 4096, at) == 0);
+        NitroPort_SetSunNow(&sun, 0.5f);
+        CHECK(NitroPort_ShadeDim(255) == (205u | 207u << 8 | 219u << 16));
+        NitroPort_SetSunNow(NULL, 0.0f);
+        CHECK(NitroPort_ShadeDim(255) == 0);   /* (no sun) */
+        NitroPort_SetGroundShadows(0);
+    }
+    /* (a tree turned round its middle: a trunk a unit across 4 up, its
+     * leaves 6 units across from 4 to 12 up) */
+    {
+        uint8_t radius[16] = { 0 };
+        for (i = 0; i < 12; i++) radius[i] = i < 4 ? 4 : 24;
+        NitroPort_ShadeReset();
+        NitroPort_ShadeFrame(at, at, way);
+        CHECK(NitroPort_ShadeSolid(1234u, radius, 16, at, 0, at, 4096));
+        CHECK(NitroPort_ShadeSolid(1234u, radius, 16, at, 0, at, 4096));   /* (the same one: kept once) */
+        for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ground, NULL, 100000); i++) {
+        }
+        {
+            unsigned casters = 0, models = 0;
+            NitroPort_ShadeStats(&casters, &models, NULL, NULL, NULL);
+            CHECK(casters == 1 && models == 1);
+        }
+        CHECK(NitroPort_ShadeAt(at, at) == 255);                 /* (its trunk) */
+        CHECK(NitroPort_ShadeAt(at + 8 * 4096, at) == 255);      /* (its leaves') */
+        CHECK(NitroPort_ShadeAt(at + 14 * 4096, at) == 255);
+        CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);       /* (past its top's reach) */
+        CHECK(NitroPort_ShadeAt(at - 8 * 4096, at) == 0);        /* (the sun's side) */
+        CHECK(NitroPort_ShadeAt(at + 8 * 4096, at + 9 * 4096) == 0);
+        /* (past a ledge 8 units down its shade falls 8 further on) */
+        {
+            const int32_t edge = at + 10 * 4096;
+            NitroPort_ShadeReset();
+            NitroPort_ShadeFrame(at, at, way);
+            CHECK(NitroPort_ShadeSolid(1234u, radius, 16, at, 0, at, 4096));
+            for (i = 0; i < 4 && !NitroPort_ShadeWork(shade_ledge, (void *)&edge, 100000); i++) {
+            }
+            CHECK(NitroPort_ShadeAt(at + 8 * 4096, at) == 255);   /* (still on its own ground) */
+            CHECK(NitroPort_ShadeAt(at + 18 * 4096, at) == 255);  /* (below: further on) */
+            CHECK(NitroPort_ShadeAt(at + 30 * 4096, at) == 0);    /* (past its top's reach from there) */
+        }
+    }
+    /* (no sun: nothing drawn) */
+    NitroPort_ShadeFrame(at, at, NULL);
+    CHECK(NitroPort_ShadeList(&words, NULL) == NULL);
+    NitroPort_ShadeReset();
 }
 
 int main(void)
@@ -3804,6 +3959,7 @@ static void run_all(void)
     test_culling();
     test_shadow_triangles();
     test_tags();
+    test_dim();
     test_tag_rules();
     test_tagged_whole();
     test_sprite_texel_a_pixel();
@@ -3834,4 +3990,5 @@ static void run_all(void)
     test_stack_vec_and_result_refresh();
     test_translucency_and_scene_limits();
     test_edge_marking();
+    test_shade_map();
 }

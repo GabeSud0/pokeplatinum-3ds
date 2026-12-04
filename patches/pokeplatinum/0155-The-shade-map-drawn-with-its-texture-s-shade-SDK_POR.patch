@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 04:20:47 +0000
+Subject: [PATCH] The shade map drawn with its texture's shade (SDK_PORT_3DS)
+
+---
+ src/overlay005/map_prop.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/overlay005/map_prop.c b/src/overlay005/map_prop.c
+index 374a1eec..7c2879b8 100644
+--- a/src/overlay005/map_prop.c
++++ b/src/overlay005/map_prop.c
+@@ -925,8 +925,9 @@ static void MapProp_PortDraw(NNSG3dRenderObj *renderObj, const VecFx32 *position
+ // The shade map (nitro_port_shademap.h): the small props cast on it (and
+ // the land's trees, land_data.c), the ground's heights are the
+ // collision's, and it's drawn once a frame after the maps, as a building's
+-// soft edge is (0x40000010, NITRO_GX3D_TAG_RIM: by its grey, a pixel
+-// darkened once), the blocks of it the view may see.
++// soft edge is (by its grey, a pixel darkened once; its grey from the
++// map's texture, NITRO_GX3D_TAG_SHADEMAP), the blocks of it the view may
++// see.
+ #include <nitro_port_gx3d.h>
+ #include <nitro_port_shademap.h>
+ #include "field/field_system.h"
+@@ -1007,9 +1008,12 @@ void MapProp_PortShadeMap(void)
+     NNS_G3dGlbSetBaseRot(&still);
+     NNS_G3dGlbSetBaseScale(&scale);
+     NNS_G3dGlbFlush();
+-    NNS_G3dGeTexImageParam(GX_TEXFMT_NONE, GX_TEXGEN_NONE, GX_TEXSIZE_S8, GX_TEXSIZE_T8, GX_TEXREPEAT_NONE, GX_TEXFLIP_NONE, GX_TEXPLTTCOLOR0_USE, 0);
++    // (its quads' texture coordinates a texel a point of the map, 512 a
++    // side; the renderer takes the shade from the map's own texels, the
++    // list's slot and version in the mark: NitroPort_ShadeTag)
++    NNS_G3dGeTexImageParam(GX_TEXFMT_NONE, GX_TEXGEN_NONE, GX_TEXSIZE_S512, GX_TEXSIZE_T512, GX_TEXREPEAT_NONE, GX_TEXFLIP_NONE, GX_TEXPLTTCOLOR0_USE, 0);
+     NNS_G3dGePolygonAttr(GX_LIGHTMASK_NONE, GX_POLYGONMODE_MODULATE, GX_CULL_NONE, 0, 31, 0);
+-    MapProp_PortMark(0x40000010);
++    MapProp_PortMark(NitroPort_ShadeTag());
+     {
+         u32 count;
+         const NitroGx3dPart *parts = NitroPort_ShadeParts(&count);
+-- 
+2.43.0
+

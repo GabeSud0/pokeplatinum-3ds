@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 19:16:01 +0000
+Subject: [PATCH] Old prop and tree shadow paths removed: the shade map's now
+ (SDK_PORT_3DS)
+
+---
+ src/overlay005/land_data.c |  9 ++++-----
+ src/overlay005/map_prop.c  | 24 ++++++------------------
+ 2 files changed, 10 insertions(+), 23 deletions(-)
+
+diff --git a/src/overlay005/land_data.c b/src/overlay005/land_data.c
+index 22d09e0a..b51f5b84 100644
+--- a/src/overlay005/land_data.c
++++ b/src/overlay005/land_data.c
+@@ -262,17 +262,16 @@ static void Port_LandTreeList(u32 mark, const void *list, u32 bytes)
+     NitroPort_Gx3dTag(0);
+ }
+ 
+-// The shape's lit layers (kind 0), its layers' shadows (1) or its trunks'
+-// (2): lists the port makes in parts, in their own order the trees one
++// The shape's lit layers: a list the port makes in parts, in their own order the trees one
+ // after another in a square of the map together, of which only the parts
+ // the view can see are sent (NitroPort_Gx3dTreeSend, straight to the
+ // geometry engine: three of the four blocks loaded are mostly beside the
+ // view).
+-static void Port_LandTreeParts(u32 mark, const NitroGx3dTreeLists *made, u32 shape, int kind)
++static void Port_LandTreeParts(u32 mark, const NitroGx3dTreeLists *made, u32 shape)
+ {
+     NNS_G3dGeFlushBuffer();
+     NitroPort_Gx3dTag(mark);
+-    NitroPort_Gx3dTreeSend(made, shape, kind);
++    NitroPort_Gx3dTreeSend(made, shape, 0);
+     NitroPort_Gx3dTag(0);
+ }
+ 
+@@ -358,7 +357,7 @@ static void Port_LandTreeShape(NNSG3dRS *rs)
+     list = NitroPort_Gx3dTreeCanopiesLit(slot->made, k, way[0], way[1], &bytes);
+ 
+     if (list != NULL) {
+-        Port_LandTreeParts(0x40000004, slot->made, k, 0);
++        Port_LandTreeParts(0x40000004, slot->made, k);
+         list = NitroPort_Gx3dTreeStumps(slot->made, k, &bytes);
+         Port_LandTreeList(0, list, bytes);
+     } else {
+diff --git a/src/overlay005/map_prop.c b/src/overlay005/map_prop.c
+index 6a0b709f..374a1eec 100644
+--- a/src/overlay005/map_prop.c
++++ b/src/overlay005/map_prop.c
+@@ -767,7 +767,7 @@ static void MapProp_PortHullShadow(const s32 (*corners)[3], u32 n, s32 y, s32 ri
+     NNS_G3dGeEnd();
+ }
+ 
+-static BOOL MapProp_PortBuildingShadow(const MapProp *prop, const VecFx32 *position, const MtxFx33 *rotation, const VecFx32 *scale, BOOL small)
++static BOOL MapProp_PortBuildingShadow(const MapProp *prop, const VecFx32 *position, const MtxFx33 *rotation, const VecFx32 *scale)
+ {
+     const NNSG3dResMdlInfo *info = NNS_G3dGetMdlInfo(prop->model);
+     const PortHull *hull;
+@@ -780,15 +780,6 @@ static BOOL MapProp_PortBuildingShadow(const MapProp *prop, const VecFx32 *posit
+         return FALSE;
+     }
+ 
+-    if (small) {
+-        // (a small prop may stand turned, about its upright: the light's
+-        // way turned back into the model's own coordinates)
+-        s32 x = way[0], z = way[1];
+-
+-        way[0] = (s32)(((s64)x * rotation->_00 + (s64)z * rotation->_02) >> FX32_SHIFT);
+-        way[1] = (s32)(((s64)x * rotation->_20 + (s64)z * rotation->_22) >> FX32_SHIFT);
+-    }
+-
+     hull = MapProp_PortHull(prop->model, way);
+ 
+     if (hull->parts == 0) {
+@@ -796,11 +787,8 @@ static BOOL MapProp_PortBuildingShadow(const MapProp *prop, const VecFx32 *posit
+     }
+ 
+     y = (s32)(FX_Div(FX32_ONE, info->posScale) / 4);
+-    rim = (s32)(FX_Div((small ? 3 : 6) * FX32_ONE, info->posScale) / 4);
+-
+-    if (!small) {
+-        ground = MapProp_PortGroundOf(prop->model, hull, info, position, scale, y, rim);
+-    }
++    rim = (s32)(FX_Div(6 * FX32_ONE, info->posScale) / 4);
++    ground = MapProp_PortGroundOf(prop->model, hull, info, position, scale, y, rim);
+     quarter.x = quarter.y = quarter.z = info->posScale * 4;
+ 
+     NNS_G3dGlbSetBaseTrans(position);
+@@ -814,7 +802,7 @@ static BOOL MapProp_PortBuildingShadow(const MapProp *prop, const VecFx32 *posit
+ 
+     for (part = 0; part < hull->parts; part++) {
+         // (kept, on the ground, for the buildings standing in it)
+-        if (!small && sPortSeenCount[sPortSeenNow] < PORT_SEEN_HULLS && scale->x == FX32_ONE && scale->z == FX32_ONE) {
++        if (sPortSeenCount[sPortSeenNow] < PORT_SEEN_HULLS && scale->x == FX32_ONE && scale->z == FX32_ONE) {
+             PortSeenHull *seen = &sPortSeen[sPortSeenNow][sPortSeenCount[sPortSeenNow]++];
+             u32 k;
+ 
+@@ -1043,7 +1031,7 @@ static void MapProp_PortBegin(const MapProp *prop, int index, const AreaDataMana
+         if (scale->x <= 0) {
+             mark = 0;
+         } else {
+-            MapProp_PortBuildingShadow(prop, position, rotation, scale, FALSE);
++            MapProp_PortBuildingShadow(prop, position, rotation, scale);
+ 
+             // (standing in another's shadow: drawn in its shade, 0x01000000;
+             // first lit as in the sun there, the Galactic building's dishes in
+@@ -1097,7 +1085,7 @@ static void MapProp_PortBegin(const MapProp *prop, int index, const AreaDataMana
+     }
+ 
+     // (a building's own painted shadow left out, and a small prop's whose
+-    // shadow is its outline)
++    // shadow is the shade map's)
+     sPortBuilding = (mark & 0xF00000FF) == 0x60000000 || (mark & 0xE0000001) == 0xE0000000;
+     sPortTreeProp = prop->modelID == 26;
+ }
+-- 
+2.43.0
+

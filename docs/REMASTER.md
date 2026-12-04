@@ -4343,6 +4343,123 @@ then the small props and the land's trees; houses and the scenery later.
     the GPU 6 ms off and 7 to 13 on, its building 6.5 ms and 7.5 to
     12.5, the geometry thread 25 ms a scene and 26 to 31, the game 3.7 ms
     a frame and 5.4.
+- The shade map (2026-12-02, nitro_port_shademap.h, port_shademap.c,
+  patch 0151): the rest of the sun shadows done over, one rule for all
+  of them, a step at a time, each chosen from PC renders (the characters'
+  and the buildings' stay as they are). The idea is the Emerald 3DS
+  remaster's lighting, written afresh: for each point of the ground, is
+  the way from it to the sun blocked? A grid over the ground round the
+  player, 48 tiles each way, 8 points a tile, each point's shade and the
+  ground's height there (the collision's). What casts is kept as
+  columns: for each unit square of a model seen from above, the lowest
+  and highest of its polygons there (NitroPort_Gx3dListTriangles, its
+  shapes lying flat, its painted shadow, left out). A point is shaded
+  where the line from it towards the sun (the way and length the
+  characters' shadows have, NitroPort_SunWayNow) passes through a column
+  between its lowest and highest: four lines a point, a quarter of the
+  way across it each; two or more blocked a full shadow, one half
+  (chosen from a preview: a quarter for each line was paler than every
+  shadow beside it). The sun shows under a bench's seat and between its
+  legs; ground higher than a caster's top isn't shaded by it. Worked out
+  again when something changes (a caster comes, or goes for 60 frames;
+  the sun moves about a degree; the player is 8 tiles from the grid's
+  middle), up to 6,000 lines a frame, the last finished map drawn till
+  then. Drawn as one display list after the maps (MapProp_PortShadeMap):
+  strips of quads over the shaded points, laid a unit above the ground's
+  heights, each corner's grey its shade (26 of 31 a full one), marked as
+  a building's soft edge (NITRO_GX3D_TAG_RIM: by its grey, a pixel
+  darkened once); a column whose corners carry on as those either side
+  do is left out (the quads either side are one); a quad whose corners'
+  heights differ by over 3 units isn't drawn. The log: `[shade] the shade
+  map: N casters, ...` as each one is finished.
+  - Step 1, the small props (a bench, a stand, a sign): casters on the
+    map instead of their outline's shadow (MapProp_PortShadeCaster). A
+    prop that is a picture standing up (a lamp post) still has none.
+  - Step 2, the land's trees (2026-12-03, look B of three previews):
+    casters on the map instead of their layers laid on the ground, the
+    trunks' strips and the pools and forests' floors under them (at a
+    low sun those fell another way from the buildings' and props'). A
+    tree's shape is read once from its layers' texture
+    (NitroPort_Gx3dTreeSolids): the layers sampled half a unit apart,
+    the stretches across that are opaque each a tree of its own (Celestic
+    Town's firs are two to a polygon), each turned round its own middle,
+    how far across it reaches at each unit up. On the map each unit's
+    round slice is laid along the light at the foot's height and the
+    places inside it shaded (NitroPort_ShadeSolid): 35 times less work
+    than a line from each place (3.5 s for Twinleaf's 678 on a PC, now
+    under 100 ms). Under each point four places a unit apart, shaded or
+    not, for every caster (props' lines too); two or more shaded a full
+    shadow, one half. The list's flat stretches alike are rectangles, and
+    it's in blocks of 32 points a side, each with its box, the game
+    sending those the view may see (NitroPort_ShadeParts,
+    NitroPort_Gx3dSendParts); room for 196,608 words (Pastoria's forest
+    at a high sun is 105,000). The ground's heights are kept as the sun
+    moves on. Still slow with hundreds of trees (a whole map again after
+    a recentre or a caster gone, up to 6,000 work a frame): steps 5 and 6.
+    Next: the ground's steps and ledges.
+  - Step 3, the ground's steps and ledges (2026-12-03, as previewed at
+    Floaroma Town's south stairs): a tree's round slices are laid only
+    where the ground is within half a unit of its foot; a place higher or
+    lower (a step down, a ledge, a stair) instead follows its own line
+    towards the sun through the tree's slices, so the shadow falls on the
+    step where it lands rather than at the foot's height. A caster's box
+    now reaches 24 units below its foot for ground lower down. The
+    cliffs' faces aren't shaded (that's shade on the land's own polygons,
+    not on the map), and a bridge's deck has one height for its place.
+    Next: being in a shadow.
+  - Step 4, being in a shadow (2026-12-03, look A of two previews, at
+    Floaroma's Pokémon Center and Celestic's trees): the field's people,
+    the follower and the effects drawn darker where they stand in a
+    building's shadow (a full one) or on the shade map's (by the shade at
+    their feet, from the four points round it, so no step crossing an
+    edge); a small prop by the shade just beside it on the sun's side,
+    its own lying on its foot. As much as a building in another's shadow
+    (0.61, 0.63 and 0.72 times its colour at midday), less as the sun is
+    weaker. The geometry multiplies the vertices' lit colours
+    (NitroPort_Gx3dDim), the in-between scenes' too, so both renderers
+    have it (patch 0153). Next: the work spread over the frames.
+  - Step 5, the work spread over the frames (2026-12-03, no change to the
+    picture: the same renders before and after): a caster's shade is
+    worked out a row of its reach at a time and the list a few blocks at
+    a time, within the frame's budget; the grid moves with what it had
+    when the player walks on (only the casters reaching its new edge done
+    again) and a caster gone takes only its own shade off. A land tree's
+    slices are laid on the ground under its foot (most of a unit below it:
+    laid at the foot's own height no place matched and every place was
+    worked out alone, four times the work), and floorf and ceilf (library
+    calls) are out of the inner loops. Pastoria's 612 trees: 40 ms in all
+    on a PC (was 110), the longest frame 0.7 ms (was 15, one of the big
+    props at once; the list was another 1 ms at once). Faster than 1x the
+    work is only done in the frames shown. Next: performance on a 3DS.
+  - The old shadows taken out (2026-12-03, no change to the picture):
+    the trees' shadows laid as polygons (NitroPort_Gx3dTreeShadows,
+    NitroPort_Gx3dTreeTrunks, NitroPort_Gx3dTreeGround and
+    NITRO_GX3D_TAG_TRUNK, with their tests; NitroPort_Gx3dTreeSend sends
+    the lit layers only) and the small props' outlines
+    (MapProp_PortBuildingShadow is a building's alone, patch 0154). The
+    notes above on them are their history. What the renderers still have
+    for NITRO_GX3D_TAG_SHADE batches (mask_batch, blob_batch) nothing
+    sends now.
+  - On a New 3DS (2026-12-03, Pastoria and Twinleaf's forests): the
+    game at 58 to 60 frames a second, the shade map 0.8 to 2.9 ms a
+    frame on average, but its longest frame 9 to 16 ms (6,000 work is
+    far more time there than on a PC). Now its work a frame has a time
+    limit too, 2.5 ms (NitroPort_ShadeSetLimit): the budget in slices of
+    400 work, the clock looked at after each; the rest the next frame.
+  - Then (2026-12-04, from the same 3DS: "it stuttered a lot" in
+    Veilstone, "the shadows appeared out of nowhere"): the stutter was the
+    map's quads, one for each shade (Veilstone: 2,583, a scene 980
+    triangles, 540 without the map; the display thread's frames 20 to
+    70 ms). Now the shade is a texture (chosen: "shadows as a picture on
+    the ground"): each list's points as texels (NitroPort_ShadeTexels, an
+    A8 texture 512 a side on the PICA, NitroPort_ShadeTileA8), its quads
+    only the ground's heights with texture coordinates, marked
+    NITRO_GX3D_TAG_SHADEMAP with the list's slot and version
+    (NitroPort_ShadeTag, patch 0155). Veilstone: 372 quads, a scene 606
+    triangles; the same pictures on a PC. The casters within 14 tiles of
+    the player are worked out first, and a list made once they're done
+    (no sooner than 20 frames after the last): Veilstone's near shadows
+    46 frames after coming to it, all of them after 152.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The

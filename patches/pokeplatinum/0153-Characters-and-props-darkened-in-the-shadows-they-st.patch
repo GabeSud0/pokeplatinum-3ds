@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:31:55 +0000
+Subject: [PATCH] Characters and props darkened in the shadows they stand in
+ (SDK_PORT_3DS)
+
+The field's people, the follower and the effects are drawn darker when
+they stand in a shadow: a building's (as a building standing in
+another's is, a full shadow) or the shade map's (a tree's, a small
+prop's), by the shade at their feet (NitroPort_Gx3dDim,
+NitroPort_ShadeDimAt). Only while the field draws them
+(MapProp_PortDimOn), so another's sprites aren't. A small prop reads the
+shade just beside it on the sun's side, past its box, its own shade
+lying on its foot.
+---
+ include/overlay005/map_prop.h |  3 +++
+ src/billboard.c               |  6 +++++
+ src/overlay005/fieldmap.c     |  4 +++
+ src/overlay005/map_prop.c     | 51 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 64 insertions(+)
+
+diff --git a/include/overlay005/map_prop.h b/include/overlay005/map_prop.h
+index c98c3ca4..669aa245 100644
+--- a/include/overlay005/map_prop.h
++++ b/include/overlay005/map_prop.h
+@@ -76,6 +76,9 @@ void MapPropManager_Render2(MapPropManager *mapPropManager, AreaDataManager *con
+ #include "field/field_system_decl.h"
+ void MapProp_PortGround(const FieldSystem *fieldSystem);
+ void MapProp_PortShadeMap(void);
++// (the people and effects being drawn: darkened in the shadows they
++// stand in, MapProp_PortDimAt)
++void MapProp_PortDimOn(BOOL on);
+ #endif
+ 
+ #endif // POKEPLATINUM_OV5_MAP_PROP_H
+diff --git a/src/billboard.c b/src/billboard.c
+index fc01e4cc..f4d93048 100644
+--- a/src/billboard.c
++++ b/src/billboard.c
+@@ -6,6 +6,8 @@
+ 
+ #ifdef SDK_PORT_3DS
+ extern void NitroPort_Gx3dTag(u32 tag);
++extern void NitroPort_Gx3dDim(u32 mul);
++extern u32 MapProp_PortDimAt(const VecFx32 *at);
+ #endif
+ 
+ enum BillboardAnimStatus {
+@@ -279,11 +281,15 @@ static void BillboardList_Draw(BillboardList *list)
+             // NitroSystem still holds is sent first.
+             NNS_G3dGeFlushBuffer();
+             NitroPort_Gx3dTag((u32)billboard);
++            // Standing in a shadow (a building's, a tree's, a prop's): drawn
++            // darker, by the shade at its feet (2026-12-03, map_prop.c).
++            NitroPort_Gx3dDim(MapProp_PortDimAt(&billboard->pos));
+ #endif
+             Easy3D_DrawRenderObj(&billboard->renderObj, &billboard->pos, rotMatrix, &billboard->scale);
+ #ifdef SDK_PORT_3DS
+             NNS_G3dGeFlushBuffer();
+             NitroPort_Gx3dTag(0);
++            NitroPort_Gx3dDim(0);
+ #endif
+             ReleaseVRAMKeysAndModelSet(billboard);
+         }
+diff --git a/src/overlay005/fieldmap.c b/src/overlay005/fieldmap.c
+index fe276382..665cf14a 100644
+--- a/src/overlay005/fieldmap.c
++++ b/src/overlay005/fieldmap.c
+@@ -796,9 +796,13 @@ static void ov5_021D15F4(FieldSystem *fieldSystem)
+         NNS_G3dGlbFlush();
+     }
+ 
++#ifdef SDK_PORT_3DS
++    MapProp_PortDimOn(TRUE);
++#endif
+     FieldEffectManager_Render(fieldSystem->fieldEffMan);
+     BillboardLists_Draw();
+ #ifdef SDK_PORT_3DS
++    MapProp_PortDimOn(FALSE);
+     PortFollower_Draw(); // (its ball's burst)
+ #endif
+ 
+diff --git a/src/overlay005/map_prop.c b/src/overlay005/map_prop.c
+index 694ba162..6a0b709f 100644
+--- a/src/overlay005/map_prop.c
++++ b/src/overlay005/map_prop.c
+@@ -18,6 +18,9 @@
+ 
+ #ifdef SDK_PORT_3DS
+ extern void NitroPort_Gx3dTag(u32 tag);
++extern void NitroPort_Gx3dDim(u32 mul);
++extern u32 NitroPort_ShadeDimAt(s32 x, s32 z);
++extern u32 NitroPort_ShadeDim(unsigned shade);
+ extern int NitroPort_SunWayNow(s32 way[3]);
+ // (the ground under a building's shadow: TerrainCollisionManager's, while
+ // the field draws its maps, MapProp_PortGround)
+@@ -97,6 +100,34 @@ static BOOL MapProp_PortInShade(const VecFx32 *at)
+     return FALSE;
+ }
+ 
++// How much a character or a prop standing at `at` is darkened by the
++// shadows round it (NitroPort_Gx3dDim): in a building's, as a building in
++// another's (a full shadow); else by the shade map's there (a tree's, a
++// small prop's). 0: in the sun.
++static u32 MapProp_PortDimHere(const VecFx32 *at)
++{
++    if (MapProp_PortInShade(at)) {
++        return NitroPort_ShadeDim(255);
++    }
++
++    return NitroPort_ShadeDimAt(at->x, at->z);
++}
++
++// (the same for the field's people and effects, billboard.c: only while
++// the field draws them, between MapProp_PortDimOn(TRUE) and (FALSE); 0
++// for another's sprites, the Wi-Fi Plaza's)
++static BOOL sPortDimOn = FALSE;
++
++void MapProp_PortDimOn(BOOL on)
++{
++    sPortDimOn = on;
++}
++
++u32 MapProp_PortDimAt(const VecFx32 *at)
++{
++    return sPortDimOn ? MapProp_PortDimHere(at) : 0;
++}
++
+ extern u32 NitroPort_Gx3dShadowHullParts(const void *const *lists, const u32 *bytes, u32 count, s32 shearX, s32 shearZ, s32 flatY, s32 join, s32 (*out)[3], u32 max, u32 *corners, u32 parts);
+ 
+ // The 3DS remaster's sun shadows: the small standing props (trees, signs,
+@@ -165,6 +196,7 @@ static void MapProp_PortMark(u32 mark)
+     NitroPort_Gx3dTag(mark);
+ 
+     if (mark == 0) {
++        NitroPort_Gx3dDim(0);
+         sPortBuilding = FALSE;
+         sPortTreeProp = FALSE;
+     }
+@@ -1045,6 +1077,25 @@ static void MapProp_PortBegin(const MapProp *prop, int index, const AreaDataMana
+     }
+ 
+     MapProp_PortMark(mark);
++
++    // A small prop standing in a shadow on the shade map (a tree's): drawn
++    // darker, as a character is (billboard.c). Its own shade lies on its
++    // foot, so the shade is read beside it, on the sun's side, past its box.
++    if ((mark & 0xE0000001) == 0xE0000000) {
++        const NNSG3dResMdlInfo *info = NNS_G3dGetMdlInfo(prop->model);
++        fx32 half = FX_Mul((fx32)(info->boxW > info->boxD ? info->boxW : info->boxD), info->boxPosScale) / 2;
++        s32 way[3];
++
++        if (NitroPort_SunWayNow(way)) {
++            VecFx32 beside = *position;
++
++            half = FX_Mul(half, scale->x) + 2 * FX32_ONE;
++            beside.x -= (s32)(((s64)way[0] * half) >> FX32_SHIFT);
++            beside.z -= (s32)(((s64)way[1] * half) >> FX32_SHIFT);
++            NitroPort_Gx3dDim(MapProp_PortDimHere(&beside));
++        }
++    }
++
+     // (a building's own painted shadow left out, and a small prop's whose
+     // shadow is its outline)
+     sPortBuilding = (mark & 0xF00000FF) == 0x60000000 || (mark & 0xE0000001) == 0xE0000000;
+-- 
+2.43.0
+
