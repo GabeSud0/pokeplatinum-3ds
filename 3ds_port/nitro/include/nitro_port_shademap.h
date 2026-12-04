@@ -92,6 +92,21 @@ int NitroPort_ShadeWork(NitroShadeHeight height, void *ctx, uint32_t budget);
 #define NITRO_SHADE_LIST_SCALE 512
 const uint32_t *NitroPort_ShadeList(uint32_t *words, int32_t origin[3]);
 
+/* The list's quads carry texture coordinates, a texel a point, not their
+ * shade: drawn marked NitroPort_ShadeTag() (NITRO_GX3D_TAG_SHADEMAP, with
+ * the list's slot and version), the renderer takes the shade from that
+ * list's texels (2026-12-04: a quad for each shade was too many triangles
+ * on a 3DS). Its size, texels a side (the list's TEXIMAGE_PARAM's). */
+#define NITRO_SHADE_TEX_SIZE 512
+uint32_t NitroPort_ShadeTag(void);
+/* A list's texels (slot 0 or 1, NITRO_GX3D_TAG_SHADEMAP_SLOT): N by N,
+ * row by row, how much of a full shadow in 255ths of NITRO_SHADE_GREY /
+ * 31; *version its NITRO_GX3D_TAG_SHADEMAP_VERSION. */
+const uint8_t *NitroPort_ShadeTexels(unsigned slot, uint32_t *version);
+/* Those texels as a PICA A8 texture, NITRO_SHADE_TEX_SIZE a side, tiled
+ * (rows bottom up, 8 by 8 tiles in Morton order); 0 past the grid. */
+void NitroPort_ShadeTileA8(unsigned slot, uint8_t *tiled);
+
 /* The list's parts (NitroPort_Gx3dSendParts: the view's only), count of
  * them; NULL with none. */
 struct NitroGx3dPart;

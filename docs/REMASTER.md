@@ -4446,6 +4446,20 @@ then the small props and the land's trees; houses and the scenery later.
     far more time there than on a PC). Now its work a frame has a time
     limit too, 2.5 ms (NitroPort_ShadeSetLimit): the budget in slices of
     400 work, the clock looked at after each; the rest the next frame.
+  - Then (2026-12-04, from the same 3DS: "it stuttered a lot" in
+    Veilstone, "the shadows appeared out of nowhere"): the stutter was the
+    map's quads, one for each shade (Veilstone: 2,583, a scene 980
+    triangles, 540 without the map; the display thread's frames 20 to
+    70 ms). Now the shade is a texture (chosen: "shadows as a picture on
+    the ground"): each list's points as texels (NitroPort_ShadeTexels, an
+    A8 texture 512 a side on the PICA, NitroPort_ShadeTileA8), its quads
+    only the ground's heights with texture coordinates, marked
+    NITRO_GX3D_TAG_SHADEMAP with the list's slot and version
+    (NitroPort_ShadeTag, patch 0155). Veilstone: 372 quads, a scene 606
+    triangles; the same pictures on a PC. The casters within 14 tiles of
+    the player are worked out first, and a list made once they're done
+    (no sooner than 20 frames after the last): Veilstone's near shadows
+    46 frames after coming to it, all of them after 152.
 - The engine's vertices, one division each (2026-11-10, for the same
   place): to_screen divided three times in doubles for every vertex
   drawn (1 / W, then by 2W for x and for y); now by 1 / W once. The

@@ -3727,6 +3727,39 @@ static void test_shade_map(void)
     CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0);        /* (past its top's reach) */
     CHECK(NitroPort_ShadeAt(at - 6 * 4096, at) == 0);         /* (the sun's side) */
     CHECK(NitroPort_ShadeAt(at + 4 * 4096, at + 6 * 4096) == 0);
+    /* (the list's shade as a texture: quads with texture coordinates, no
+     * COLORs; drawn marked NitroPort_ShadeTag, its slot's texels a full
+     * shadow's grey under the box and none past its reach; the A8 tiles
+     * the same texels, rows bottom up) */
+    {
+        static uint8_t tiled[NITRO_SHADE_TEX_SIZE * NITRO_SHADE_TEX_SIZE];
+        const uint32_t *l = NitroPort_ShadeList(&words, origin);
+        const uint32_t tag = NitroPort_ShadeTag();
+        const int ix = (at - origin[0]) / 4096 * NITRO_SHADE_PER_TILE / 16, iz = (at - origin[2]) / 4096 * NITRO_SHADE_PER_TILE / 16;
+        const int far = ix + 20 * NITRO_SHADE_PER_TILE / 16;
+        const uint8_t *tx;
+        uint32_t version = 0, k, texcoords = 0, colors = 0;
+        for (k = 0; l && k < words; k++) {
+            if (l[k] == 0x23222322u) texcoords++;
+            if (l[k] == 0x23202320u) colors++;
+        }
+        CHECK(texcoords > 0 && colors == 0);
+        CHECK(NITRO_GX3D_TAG_IS_SHADEMAP(tag) && NITRO_GX3D_TAG_IS_SHADE(tag) && NITRO_GX3D_TAG_IS_DRAW(tag) &&
+              !NITRO_GX3D_TAG_IS_WALLS(tag) && !NITRO_GX3D_TAG_IS_PROP(tag) && !NITRO_GX3D_TAG_IS_SHADEMAP(NITRO_GX3D_TAG_RIM));
+        tx = NitroPort_ShadeTexels(NITRO_GX3D_TAG_SHADEMAP_SLOT(tag), &version);
+        CHECK(tx != NULL && version == NITRO_GX3D_TAG_SHADEMAP_VERSION(tag) && version > 0);
+        CHECK(NitroPort_ShadeTexels(2, NULL) == NULL);
+        if (tx) {
+            const unsigned w = NITRO_SHADE_TEX_SIZE, row = w - 1u - (unsigned)iz;
+            CHECK(tx[iz * NITRO_SHADE_N + ix] == (255 * NITRO_SHADE_GREY + 15) / 31 && tx[iz * NITRO_SHADE_N + far] == 0);
+            memset(tiled, 0xAA, sizeof(tiled));
+            NitroPort_ShadeTileA8(NITRO_GX3D_TAG_SHADEMAP_SLOT(tag), tiled);
+            CHECK(tiled[(row & ~7u) * w + ((unsigned)ix & ~7u) * 8u +
+                        (((unsigned)ix & 1u) | ((row & 1u) << 1) | (((unsigned)ix & 2u) << 1) | ((row & 2u) << 2) |
+                         (((unsigned)ix & 4u) << 2) | ((row & 4u) << 3))] == tx[iz * NITRO_SHADE_N + ix]);
+            CHECK(tiled[w * w - 1u] == 0 && tiled[0] == 0);
+        }
+    }
     /* (the player gone on 9 tiles: the grid moves, what it had kept moved
      * with it; the same shade where it was) */
     {
@@ -3757,6 +3790,29 @@ static void test_shade_map(void)
         CHECK(frames > 3 && frames < 1000);
         CHECK(NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(at + 4 * 4096, at) == 255);
         CHECK(NitroPort_ShadeAt(at + 20 * 4096, at) == 0 && NitroPort_ShadeAt(at - 6 * 4096, at) == 0);
+    }
+    /* (a map just come to, a little work a frame: the caster near the
+     * player first and shown alone, then the one 20 tiles off with it) */
+    {
+        const int32_t off = at + 20 * 16 * 4096;
+        int frames = 0;
+        NitroPort_ShadeReset();
+        for (frames = 0; frames < 20; frames++) NitroPort_ShadeFrame(at, at, way);   /* (a while since the last list) */
+        frames = 0;
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, off, 0, at, 4096, 4096, 4096));
+        CHECK(NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096));
+        /* (each frame as the game's: the player, the casters seen) */
+#define NEAR_FRAME()                                                                                          \
+    (NitroPort_ShadeFrame(at, at, way),                                                                       \
+     NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, off, 0, at, 4096, 4096, 4096),                 \
+     NitroPort_ShadeCaster(list, lists, bytes, 1, 2 * 4096, 0, at, 0, at, 4096, 4096, 4096),                  \
+     NitroPort_ShadeWork(shade_ground, NULL, 50))
+        while (frames < 1000 && !NEAR_FRAME()) frames++;
+        CHECK(frames < 1000 && NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(off, at) == 0);
+        for (frames = 0; frames < 1000 && !NEAR_FRAME(); frames++) {
+        }
+#undef NEAR_FRAME
+        CHECK(frames > 0 && frames < 1000 && NitroPort_ShadeAt(at, at) == 255 && NitroPort_ShadeAt(off, at) == 255);
     }
     /* (a time limit: a big budget, but the clock past the limit after a
      * slice of it; more frames, the same shade in the end; no limit, no

@@ -579,7 +579,13 @@ void NitroPort_Gx3dDim(uint32_t mul);
 /* (a building's shadow's soft edge: drawn after the GROUND ones, by its
  * grey, a pixel once) */
 #define NITRO_GX3D_TAG_RIM 0x40000010u
-#define NITRO_GX3D_TAG_IS_SHADE(tag) (((tag)&~0x18u)==NITRO_GX3D_TAG_SHADE)
+/* (the shade map, nitro_port_shademap.h: its texture's shade, by its grey
+ * as RIM; the list's slot in bit 8 and its version in bits 9-23) */
+#define NITRO_GX3D_TAG_SHADEMAP 0x40000018u
+#define NITRO_GX3D_TAG_IS_SHADEMAP(tag) (((tag)&0xFF0000FFu)==NITRO_GX3D_TAG_SHADEMAP)
+#define NITRO_GX3D_TAG_SHADEMAP_SLOT(tag) (((tag)>>8)&1u)
+#define NITRO_GX3D_TAG_SHADEMAP_VERSION(tag) (((tag)>>9)&0x7FFFu)
+#define NITRO_GX3D_TAG_IS_SHADE(tag) (((tag)&~0x18u)==NITRO_GX3D_TAG_SHADE || NITRO_GX3D_TAG_IS_SHADEMAP(tag))
 /* A model's shadow's outline on the ground it stands on (y 0), for a light:
  * the convex hull of every vertex of its shapes' display lists moved
  * shearX, shearZ (20.12) to the right and towards the camera for each unit

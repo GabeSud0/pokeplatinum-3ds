@@ -79,9 +79,15 @@ static uint32_t sPartCount[2];
 static int sListOriginX[2], sListOriginZ[2];
 static int sShown = -1;          /* (the list drawn; -1 none) */
 static uint8_t sShownShade[N * N];   /* (the shown list's shade, for NitroPort_ShadeAt) */
+/* (each list's shade as its texture's texels: how much of a full shadow,
+ * 255ths of NITRO_SHADE_GREY / 31, each point one; made when the list is
+ * done, its version that list's number) */
+static uint8_t sTexels[2][N * N];
+static uint32_t sTexVersion[2];
 static int sShownOX, sShownOZ;
 
 static uint32_t sFrame;
+static float sPlayerX, sPlayerZ;   /* (world units: the player, NitroPort_ShadeFrame's) */
 static int sSun;
 static int32_t sWay[3];
 static int sHaveWay;
@@ -657,18 +663,24 @@ static void put(ListOut *o, uint32_t v)
     else o->full = 1;
 }
 
-/* (a point as a quad strip's corner: its grey and place, eighths of a
+/* (a texture coordinate, 12.4 texels: point p's texel's middle, and d
+ * sixteenths of a point on) */
+static uint32_t texcoord(int ps, int ds, int pt, int dt)
+{
+    return ((uint32_t)(ps * 16 + 8 + ds) & 0xFFFFu) | ((uint32_t)(pt * 16 + 8 + dt) << 16);
+}
+
+/* (a point as a quad strip's corner: its texel and place, eighths of a
  * unit from the list's origin) */
 static void put_pair(ListOut *o, int ix, int iz)
 {
     int k;
-    put(o, 0x23202320u);   /* COLOR, VTX_16, COLOR, VTX_16 */
+    put(o, 0x23222322u);   /* TEXCOORD, VTX_16, TEXCOORD, VTX_16 */
     for (k = 0; k < 2; k++) {
         const int i = (iz + k) * N + ix;
-        const unsigned g = (sShade[i] * NITRO_SHADE_GREY + 127u) / 255u;
         const int32_t x = (int32_t)(ix * STEP * 8.0f), z = (int32_t)((iz + k) * STEP * 8.0f);
         const int32_t y = sHeight[i] + (int32_t)(LIFT * 8.0f);
-        put(o, g | g << 5 | g << 10);
+        put(o, texcoord(ix, 0, iz + k, 0));
         put(o, ((uint32_t)x & 0xFFFFu) | ((uint32_t)y << 16));
         put(o, (uint32_t)z & 0xFFFFu);
     }
@@ -690,13 +702,12 @@ static int quad_on(int ix, int iz)
 }
 
 /* (the corners at column ix, rows iz and iz + 1, between those at ix - 1
- * and ix + 1: the same shade, the height half way) */
+ * and ix + 1: the height half way; the shade is the texture's) */
 static int column_same(int ix, int iz)
 {
     int k;
     for (k = 0; k < 2; k++) {
         const int i = (iz + k) * N + ix;
-        if (sShade[i - 1] != sShade[i] || sShade[i + 1] != sShade[i]) return 0;
         if (sHeight[i] - sHeight[i - 1] != sHeight[i + 1] - sHeight[i]) return 0;
     }
     return 1;
@@ -711,17 +722,18 @@ static uint8_t sTaken[N * N];   /* (cells drawn as part of a rectangle) */
 static void put_rect(ListOut *o, int x0, int z0, int x1, int z1)
 {
     const int i = z0 * N + x0;
-    const unsigned g = (sShade[i] * NITRO_SHADE_GREY + 127u) / 255u;
     const int32_t y = sHeight[i] + (int32_t)(LIFT * 8.0f);
     const int32_t ax = (int32_t)(x0 * STEP * 8.0f) - 1, az = (int32_t)(z0 * STEP * 8.0f) - 1;
     const int32_t bx = (int32_t)((x1 + 1) * STEP * 8.0f) + 1, bz = (int32_t)((z1 + 1) * STEP * 8.0f) + 1;
     const int32_t cx[4] = { ax, ax, bx, bx }, cz[4] = { az, bz, bz, az };
+    const uint32_t tc[4] = { texcoord(x0, -1, z0, -1), texcoord(x0, -1, z1 + 1, 1), texcoord(x1 + 1, 1, z1 + 1, 1),
+                             texcoord(x1 + 1, 1, z0, -1) };
     int k;
     put(o, 0x40u);   /* BEGIN_VTXS */
     put(o, 1u);      /* quads */
     for (k = 0; k < 4; k++) {
-        if (!(k & 1)) put(o, 0x23202320u);   /* COLOR, VTX_16, COLOR, VTX_16 */
-        put(o, g | g << 5 | g << 10);
+        if (!(k & 1)) put(o, 0x23222322u);   /* TEXCOORD, VTX_16, TEXCOORD, VTX_16 */
+        put(o, tc[k]);
         put(o, ((uint32_t)cx[k] & 0xFFFFu) | ((uint32_t)y << 16));
         put(o, (uint32_t)cz[k] & 0xFFFFu);
     }
@@ -736,12 +748,13 @@ static int same_height(int16_t a, int16_t b)
 }
 
 /* (a cell, the quad between points (ix, iz) and (ix + 1, iz + 1), drawn
- * whole: its corners the same shade and height) */
+ * whole: its corners the same height; the shade is the texture's, so
+ * any shade (2026-12-04: by the shade too, a quad for each shade, and in
+ * Veilstone the map was most of a scene's triangles, a 3DS's frames late)) */
 static int cell_like(int ix, int iz, int i0)
 {
     const int i = iz * N + ix;
-    return !sTaken[i] && quad_on(ix, iz) && sShade[i] == sShade[i0] && sShade[i + 1] == sShade[i0] &&
-           sShade[i + N] == sShade[i0] && sShade[i + N + 1] == sShade[i0] && same_height(sHeight[i], sHeight[i0]) &&
+    return !sTaken[i] && quad_on(ix, iz) && same_height(sHeight[i], sHeight[i0]) &&
            same_height(sHeight[i + 1], sHeight[i0]) && same_height(sHeight[i + N], sHeight[i0]) &&
            same_height(sHeight[i + N + 1], sHeight[i0]);
 }
@@ -883,6 +896,12 @@ static int list_more(unsigned budget)
     sListOriginZ[slot] = sOriginZ;
     sShown = slot;
     memcpy(sShownShade, sShade, sizeof(sShade));
+    {
+        unsigned i;
+        for (i = 0; i < N * N; i++)
+            sTexels[slot][i] = (uint8_t)((sShade[i] * NITRO_SHADE_GREY + 15u) / 31u);
+        sTexVersion[slot] = sListsMade + 1u;
+    }
     sShownOX = sOriginX;
     sShownOZ = sOriginZ;
     sListsMade++;
@@ -892,6 +911,44 @@ static int list_more(unsigned budget)
 }
 
 /* ---------------------------------------------------------------- frames */
+
+uint32_t NitroPort_ShadeTag(void)
+{
+    if (sShown < 0) return 0;
+    return NITRO_GX3D_TAG_SHADEMAP | (uint32_t)sShown << 8 | (sTexVersion[sShown] & 0x7FFFu) << 9;
+}
+
+const uint8_t *NitroPort_ShadeTexels(unsigned slot, uint32_t *version)
+{
+    if (slot > 1u) return NULL;
+    if (version) *version = sTexVersion[slot] & 0x7FFFu;
+    return sTexels[slot];
+}
+
+/* (Morton order of x, y in an 8 by 8 tile, as the PICA lays its texels) */
+static unsigned morton8(unsigned x, unsigned y)
+{
+    unsigned m = 0, b;
+    for (b = 0; b < 3; b++) m |= ((x >> b) & 1u) << (2 * b) | ((y >> b) & 1u) << (2 * b + 1);
+    return m;
+}
+
+void NitroPort_ShadeTileA8(unsigned slot, uint8_t *tiled)
+{
+    const unsigned w = NITRO_SHADE_TEX_SIZE;
+    unsigned x, y;
+    uint8_t m[8][8];
+    if (slot > 1u) return;
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) m[y][x] = (uint8_t)morton8(x, y);
+    memset(tiled, 0, (size_t)w * w);
+    for (y = 0; y < N; y++) {
+        const unsigned row = w - 1u - y;
+        uint8_t *tile = tiled + (row & ~7u) * w;
+        const uint8_t *mr = m[row & 7u], *src = &sTexels[slot][y * N];
+        for (x = 0; x < N; x++) tile[(x & ~7u) * 8u + mr[x & 7u]] = src[x];
+    }
+}
 
 void NitroPort_ShadeReset(void)
 {
@@ -913,6 +970,8 @@ void NitroPort_ShadeFrame(int32_t x, int32_t z, const int32_t *way)
     const int half = NITRO_SHADE_TILES / 2 * 16;
     unsigned i;
     sFrame++;
+    sPlayerX = px;
+    sPlayerZ = pz;
     sSun = way != NULL;
     if (!sSun) return;
     /* (the sun moved on: everything again. A step of about a degree, not
@@ -1060,24 +1119,48 @@ int NitroPort_ShadeSolid(uint32_t check, const uint8_t *radius, unsigned steps, 
     return caster_seen(model, (float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f);
 }
 
+/* (a caster within NEAR_TILES of the player either way: done first, and
+ * once they're done a list made with them, the rest after (no sooner than
+ * NEAR_LIST_FRAMES after the last list): on a 3DS Veilstone's whole map
+ * took 1 to 3 seconds, the shadows appearing late, 2026-12-04) */
+#define NEAR_TILES 14
+#define NEAR_LIST_FRAMES 20
+static int sNearDirty;           /* (a caster near the player stamped since the last list) */
+static uint32_t sListFrame;      /* (sFrame when the last list was started) */
+
+static int caster_near(const ShadeCaster *c)
+{
+    return fabsf(c->x - sPlayerX) <= NEAR_TILES * 16 && fabsf(c->z - sPlayerZ) <= NEAR_TILES * 16;
+}
+
 static int shade_work(NitroShadeHeight height, void *ctx, uint32_t budget, unsigned *busy)
 {
-    unsigned i, used = 0, pending = 0;
+    unsigned i, used = 0, pending = 0, pendingNear = 0;
+    int near;
     *busy = 0;
     if (!sSun || !sHaveOrigin) return 0;
     if (sBuild.active) goto list;
-    for (i = 0; i < sCasterCount; i++) {
-        if (sCasters[i].stamped) continue;
-        if (used >= budget) {
-            pending++;
-            continue;
+    for (near = 1; near >= 0; near--)
+        for (i = 0; i < sCasterCount; i++) {
+            if (sCasters[i].stamped || caster_near(&sCasters[i]) != near) continue;
+            if (used >= budget) {
+                pending++;
+                pendingNear += (unsigned)near;
+                continue;
+            }
+            used += stamp(&sCasters[i], height, ctx, budget - used);
+            if (near) sNearDirty = 1;
+            if (!sCasters[i].stamped) {
+                pending++;
+                pendingNear += (unsigned)near;
+            }
         }
-        used += stamp(&sCasters[i], height, ctx, budget - used);
-        if (!sCasters[i].stamped) pending++;
-    }
     sLines += used;
     *busy = pending != 0;
-    if (pending || !sDirty) return 0;
+    if (!sDirty || pendingNear) return 0;
+    if (pending && (!sNearDirty || sFrame - sListFrame < NEAR_LIST_FRAMES)) return 0;
+    sNearDirty = 0;
+    sListFrame = sFrame;
     list_start();
 list:
     *busy = 1;
