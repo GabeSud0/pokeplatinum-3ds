@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:18:24 +0000
+Subject: [PATCH] The boulder puzzle's lake guardians and Dialga and Palkia:
+ their picture read where it is (SDK_PORT_3DS)
+
+ov5_021EB1A0 gives a map object's billboard. For the Distortion World's
+boulder puzzle guardians (OBJ_EVENT_GFX_DIST_WORLD_B6F_*, renderer
+Unk_ov5_021FB028: ov5_021EC938) it fell to the default case and read the
+second field of their data, a height, as the billboard: their data keeps
+the billboard third. Dialga's and Palkia's (Unk_ov5_021FAF9C:
+ov5_021ECA70) keep it first, as the lake guardians' do, and fell to the
+default case too.
+
+The game never asks for those; the port's log of who isn't drawn on the
+wider field (FieldMap_PortLogUnseen, patch 0104) does, for anyone past
+the DS's screen. On Distortion World B5F, Uxie's boulder puzzle object is
+in the wider view from where the player starts: the log read the height
+as a pointer and the 3DS crashed as the floor loaded (issue 221).
+---
+ src/overlay005/ov5_021EB1A0.c | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/src/overlay005/ov5_021EB1A0.c b/src/overlay005/ov5_021EB1A0.c
+index be51f09f..7e13d636 100644
+--- a/src/overlay005/ov5_021EB1A0.c
++++ b/src/overlay005/ov5_021EB1A0.c
+@@ -150,7 +150,16 @@ Billboard *ov5_021EB1A0(MapObject *mapObj)
+     }
+     case OBJ_EVENT_GFX_UXIE:
+     case OBJ_EVENT_GFX_MESPRIT:
+-    case OBJ_EVENT_GFX_AZELF: {
++    case OBJ_EVENT_GFX_AZELF:
++#ifdef SDK_PORT_3DS
++    // Dialga's and Palkia's are made the same way as the lake guardians'
++    // (Unk_ov5_021FAF9C: ov5_021ECA70), their picture first. The game
++    // never asked for them here; the port's own code does (the log of who
++    // isn't drawn on the wider field), and read past their data.
++    case OBJ_EVENT_GFX_DIALGA:
++    case OBJ_EVENT_GFX_PALKIA:
++#endif
++    {
+         return ov5_021ECB80(mapObj);
+     }
+     case OBJ_EVENT_GFX_DIST_WORLD_B1F_MESPRIT: {
+@@ -159,6 +168,19 @@ Billboard *ov5_021EB1A0(MapObject *mapObj)
+         v3 = sub_02062AF0(mapObj);
+         return v3->unk_04;
+     }
++#ifdef SDK_PORT_3DS
++    // The Distortion World's boulder puzzle guardians (Unk_ov5_021FB028:
++    // ov5_021EC938) keep their picture third, after two other fields. Read
++    // as the other pictures, the second field (a height) was taken for it:
++    // the 3DS crashed as B5F loaded, with one of them in the wider view.
++    case OBJ_EVENT_GFX_DIST_WORLD_B6F_UXIE:
++    case OBJ_EVENT_GFX_DIST_WORLD_B6F_MESPRIT:
++    case OBJ_EVENT_GFX_DIST_WORLD_B6F_AZELF: {
++        UnkStruct_ov5_021EC938 *v6 = sub_02062AF0(mapObj);
++
++        return v6->unk_08;
++    }
++#endif
+     case OBJ_EVENT_GFX_BERRY_SOIL: {
+         return NULL;
+     }
+-- 
+2.43.0
+
