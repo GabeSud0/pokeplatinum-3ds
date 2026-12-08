@@ -1203,12 +1203,14 @@ static float sPrevMotionX, sPrevMotionY;
  * pairs them, where the motion (dx, dy) puts it (2 DS pixels, a vertex on
  * average). */
 static unsigned motion_support(const RecTag *P,const RecPos *PP,unsigned m,const RecTag *C,const RecPos *CP,unsigned n,
-                               const int32_t *out,float dx,float dy)
+                               const int32_t *out,float dx,float dy,unsigned *sampled)
 {
     unsigned j,found=0,step=n/64u+1u;
+    *sampled=0;
     for(j=0;j<n;j+=step){
         int center=out[j]>=0?out[j]:(int)j,lo=center-MATCH_WINDOW,hi=center+MATCH_WINDOW,q;
         if(!C[j].onScreen)continue;
+        (*sampled)++;
         if(lo<0)lo=0;
         if(hi>(int)m-1)hi=(int)m-1;
         for(q=lo;q<=hi;q++){
@@ -1218,6 +1220,45 @@ static unsigned motion_support(const RecTag *P,const RecPos *PP,unsigned m,const
         }
     }
     return found;
+}
+/* The moves (to half a DS pixel) that most of a sample of this scene's
+ * polygons (up to 64, as motion_support's) could have made: each to every
+ * one of its kind in the window about where the order pairs it, no
+ * further than MATCH_VOTE_FAR. The two with the most, most first: their
+ * number. */
+#define MATCH_VOTE_FAR 48.0f
+#define MATCH_VOTE_BINS 256u
+static unsigned motion_votes(const RecTag *P,unsigned m,const RecTag *C,unsigned n,const int32_t *out,float vx[2],float vy[2])
+{
+    static float bx[MATCH_VOTE_BINS],by[MATCH_VOTE_BINS];
+    static unsigned bc[MATCH_VOTE_BINS];
+    unsigned j,nb=0,step=n/64u+1u,k,got=0;
+    for(j=0;j<n;j+=step){
+        int center=out[j]>=0?out[j]:(int)j,lo=center-MATCH_WINDOW,hi=center+MATCH_WINDOW,q;
+        if(!C[j].onScreen)continue;
+        if(lo<0)lo=0;
+        if(hi>(int)m-1)hi=(int)m-1;
+        for(q=lo;q<=hi;q++){
+            float ddx,ddy;
+            if(P[q].sig!=C[j].sig || !P[q].onScreen || P[q].count!=C[j].count)continue;
+            ddx=floorf((C[j].px0-P[q].px0)*2.0f+0.5f)*0.5f;
+            ddy=floorf((C[j].py0-P[q].py0)*2.0f+0.5f)*0.5f;
+            if(fabsf(ddx)>MATCH_VOTE_FAR || fabsf(ddy)>MATCH_VOTE_FAR)continue;
+            for(k=0;k<nb && (bx[k]!=ddx || by[k]!=ddy);k++){}
+            if(k==nb){
+                if(nb==MATCH_VOTE_BINS)continue;
+                bx[nb]=ddx;by[nb]=ddy;bc[nb]=0;nb++;
+            }
+            bc[k]++;
+        }
+    }
+    for(got=0;got<2u;got++){
+        unsigned top=0,at=0;
+        for(k=0;k<nb;k++)if(bc[k]>top){top=bc[k];at=k;}
+        if(top<8u)break;
+        vx[got]=bx[at];vy[got]=by[at];bc[at]=0;
+    }
+    return got;
 }
 static NitroGx3dThreadOps sOps;   /* (NitroPort_Gx3dStartThread) */
 /* (the [perf] in-between matching line, NitroPort_Gx3dMatchWork) Its
@@ -1310,15 +1351,41 @@ static unsigned match_records(const RecTag *P,const RecPos *PP,const PolyRecord 
      * neighbour was, and none fitted them all: the floor at 30.) The
      * order's wins a tie. */
     if(n>=16u){
-        float cx[3],cy[3];
-        unsigned c=0,k,best=0,bestSupport=0;
+        float cx[5],cy[5];
+        unsigned c=0,k,best=0,bestSupport=0,sampled=0;
         if(moves>=8u){cx[c]=dx;cy[c]=dy;c++;}
         if(sPrevMotionValid && (sPrevMotionX!=0.0f || sPrevMotionY!=0.0f) &&
            (!c || sPrevMotionX!=dx || sPrevMotionY!=dy)){cx[c]=sPrevMotionX;cy[c]=sPrevMotionY;c++;}
         if(!c){cx[c]=0.0f;cy[c]=0.0f;c++;}
         for(k=0;k<c;k++){
-            unsigned support=motion_support(P,PP,m,C,CP,n,out,cx[k],cy[k]);
+            unsigned support=motion_support(P,PP,m,C,CP,n,out,cx[k],cy[k],&sampled);
             if(support>bestSupport){bestSupport=support;best=k;}
+        }
+        /* Neither fitting most of the sample: the moves the sample's
+         * polygons could have made (each to one of its kind in the
+         * window), the two most of them could have, tried too. Polygons of
+         * one kind in a grid, a forest's trees, put among the rest as a
+         * part of it comes into the view: the order's pairs after it are
+         * trees with their neighbours, and turning, the camera's motion
+         * isn't the scene before's: the in-between scene had a forest's
+         * trees halfway to their neighbours' places, by up to 32 pixels
+         * (log 855d604a, "the trees merging or overlapping when moving
+         * around"; walked through on a PC, 2026-11-11: 1 to 3 in-between
+         * scenes in 200, 400 to 900 triangles each). Only with polygons
+         * come or gone: a floor moving a tile a scene, every tile where its
+         * neighbour was, could have stood still. */
+        if(n!=m && sampled && bestSupport*4u<sampled*3u && c<3u){
+            float vx[2],vy[2];
+            unsigned nv=motion_votes(P,m,C,n,out,vx,vy),v;
+            for(v=0;v<nv;v++){
+                unsigned support;
+                for(k=0;k<c && (cx[k]!=vx[v] || cy[k]!=vy[v]);k++){}
+                if(k<c)continue;
+                cx[c]=vx[v];cy[c]=vy[v];
+                support=motion_support(P,PP,m,C,CP,n,out,cx[c],cy[c],&sampled);
+                if(support>bestSupport){bestSupport=support;best=c;}
+                c++;
+            }
         }
         if(bestSupport>0){
             if(moves<8u || cx[best]!=dx || cy[best]!=dy)moves=8u;   /* (valid: it fits) */

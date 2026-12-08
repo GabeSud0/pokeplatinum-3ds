@@ -3485,6 +3485,36 @@ HM cut-in change of the same commit: log b1334782 had the geometry thread
 held up 140-275 ms at a time while the cut-in's pictures were handed over
 above its priority.)
 
+## Kept from the sun shadows' work (2026-12-08)
+
+The sun shadows of #217 (and the shade map after them) were set aside, to
+come back to later. What that work fixed that isn't a shadow is kept:
+
+- The follower drawn 3/16 of a tile further behind the player, along the
+  line from the player to it, its round shadow with it; less when it's
+  nearer than a tile (coming out of its ball), none within half a tile
+  (patch 0136). Its tile, and what it bumps into, are as ever.
+- Ground where the wider view showed the sea or a rock under trees
+  (patch 0137, "shores"): east of Veilstone, a grass strip under the
+  forest's first trees and along its north side, square corners, edged
+  with Veilstone's own coast (seaside3, the wavy dirt edge, its wavy side
+  by the grass). Veilstone's model has a second sea past its east edge
+  over the forest's first 3 columns, at 19 (the forest's ground 16): that
+  was the sea under those trees; now left out of its list where it's
+  loaded, so the forest's own ground shows. North of Solaceon, the
+  mountain's rock plain's side down to Route 210's forest in two tiers,
+  as the cliff beside it, and a tile of grass at its foot.
+- The in-between scenes, a forest coming into the view while turning
+  (Veilstone, "the trees merging or overlapping when moving around"): its
+  trees are all of one kind in a grid, and a part of it coming in (or
+  going out) puts trees among the rest, so the order's pairs after it
+  are trees with their neighbours; the motion they gave, a row of trees
+  off, was taken, and the in-between scene had the forest's trees halfway
+  to their neighbours' places. When polygons came or went and neither
+  motion fits most of a sample, the two moves most of the sample's
+  polygons could have made (each to one of its kind nearby) are tried
+  too (motion_votes). test_gx3d: a forest turning (failing without it).
+
 ## Known
 
 - In the Azahar emulator, the field's 3D sometimes flashes black for a
