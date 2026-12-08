@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: pokeplatinum-3ds <noreply@users.noreply.github.com>
-Date: Thu, 12 Nov 2026 13:02:05 -0700
-Subject: [PATCH] Shores: ground and rock where the wider view showed a forest
- over the sea and a forest on a rock (SDK_PORT_3DS)
+Date: Tue, 8 Dec 2026 17:17:24 +0000
+Subject: [PATCH 137/137] Shores: ground and rock where the wider view showed a
+ forest over the sea and a forest on a rock (SDK_PORT_3DS)
 
 East of Veilstone the forest's filler (matrix 563) has its first 8 rows of
 trees standing over the sea, 3 tiles in from its west side: in the wider
@@ -13,9 +13,8 @@ column stood on the rock.
 Veilstone's model (562) has a second sea past its east edge, over the
 forest filler's first 3 columns at 19 (the forest's ground 16, its own sea
 8): that was the sea under those trees, and it covered any ground laid
-there with the trees' shadows. Left out of its list where it's loaded
-(Port_DropVeilstoneNotchSea, the list cut in place): the forest's own
-ground there, with the trees' shadows on it.
+there. Left out of its list where it's loaded (Port_DropVeilstoneNotchSea,
+the list cut in place): the forest's own ground there.
 
 A shore is drawn along a line of points (in tiles): a strip of ground out
 from the edge and a slope of rock down from it (or the rock first and the
@@ -31,14 +30,14 @@ tile of grass at its foot; the plain's last column of squares left out
 (sPortMapCuts) and drawn again as a strip of its top behind the edge,
 only while the shore can be drawn (Port_ShoreCutReady).
 ---
- src/overlay005/land_data.c | 522 +++++++++++++++++++++++++++++++++++++
- 1 file changed, 522 insertions(+)
+ src/overlay005/land_data.c | 523 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 523 insertions(+)
 
 diff --git a/src/overlay005/land_data.c b/src/overlay005/land_data.c
-index 9dcbb3bb..6e813f14 100644
+index 05ac9838..8ac8306f 100644
 --- a/src/overlay005/land_data.c
 +++ b/src/overlay005/land_data.c
-@@ -7404,6 +7404,7 @@ typedef struct PortMapCut {
+@@ -7068,6 +7068,7 @@ typedef struct PortMapCut {
  } PortMapCut;
  
  static const PortMapCut sPortMapCuts[] = {
@@ -46,7 +45,7 @@ index 9dcbb3bb..6e813f14 100644
      { 0, 668, 24, 32, 669 }, // (Route 207's west filler: its last row of ground, z 728-735)
      { 0, 521, 0, 16, 491, TRUE }, // (Route 211's south filler: its first two rows, z 544-559; its copies under it over the canyon)
      { 0, 461, 16, 32, 491, TRUE, 8, 32 }, // (and its north filler's last two, z 496-511, over the canyon: x 360-383)
-@@ -7430,6 +7431,8 @@ static void Port_FreeCutCopies(void)
+@@ -7094,6 +7095,8 @@ static void Port_FreeCutCopies(void)
  
  // The loaded map's copy with its rows left out: found, or made now; NULL if
  // it has none, its pieces' map isn't loaded with them, or it can't be.
@@ -55,7 +54,7 @@ index 9dcbb3bb..6e813f14 100644
  static PortPieceCopy *Port_CutCopyOf(const LandDataManager *landDataMan, u8 index)
  {
      extern void NitroPort_Log(const char *fmt, ...);
-@@ -7447,6 +7450,10 @@ static PortPieceCopy *Port_CutCopyOf(const LandDataManager *landDataMan, u8 inde
+@@ -7111,6 +7114,10 @@ static PortPieceCopy *Port_CutCopyOf(const LandDataManager *landDataMan, u8 inde
  
      BOOL pieces = FALSE;
  
@@ -66,7 +65,7 @@ index 9dcbb3bb..6e813f14 100644
      for (u8 q = 0; q < QUADRANT_COUNT && cut != NULL && !pieces; q++) {
          pieces = landDataMan->loadedMaps[q]->mapMatrixIndex == cut->piecesBy && landDataMan->loadedMaps[q]->valid == TRUE
              && (!Port_HasMapPieces(matrixID, cut->piecesBy) || Port_PieceCopyOf(landDataMan, q) != NULL);
-@@ -7739,10 +7746,524 @@ static void Port_RenderStandInMaps(const LandDataManager *landDataMan)
+@@ -7403,8 +7410,523 @@ static void Port_RenderStandInMaps(const LandDataManager *landDataMan)
  }
  #endif
  
@@ -112,7 +111,7 @@ index 9dcbb3bb..6e813f14 100644
 +// (its first 8 rows of trees by Veilstone, x 736-738, stood over Veilstone's
 +// second sea there, now left out (Port_DropVeilstoneNotchSea): the strip
 +// along the forest's north side and west of those rows, at the forest's
-+// own ground's height (its trees' shadows on it), square corners
++// own ground's height, square corners
 +// (2026-11-12, "make it a straight corner"), edged with Veilstone's own
 +// coast (seaside3, the wavy dirt edge, its wavy side by the grass: "add
 +// the dirt edge to the top section ... the wavy part should be looking
@@ -503,11 +502,10 @@ index 9dcbb3bb..6e813f14 100644
 +// Veilstone's model (matrix 0, 562) has a second sea, past its east edge
 +// over the forest filler's first 3 columns, z 575.5-583.5, at 19 (the
 +// forest's ground 16, its own sea 8): the sea under the forest's first
-+// trees ("sections of the forest floating"), and over the ground and the
-+// trees' shadows the shore laid there (2026-11-12, "the shadows from the
-+// trees ... are not affecting the ground"). Left out of its list where it's
-+// loaded (the list cut in place, shorter: again when it's read again):
-+// the forest's own ground there, with the trees' shadows on it.
++// trees ("sections of the forest floating"), and over the ground the shore
++// laid there. Left out of its list where it's loaded (the list cut in
++// place, shorter: again when it's read again): the forest's own ground
++// there.
 +#define PORT_NOTCH_GROUPS 512
 +
 +static struct {
@@ -585,13 +583,13 @@ index 9dcbb3bb..6e813f14 100644
 +
  void LandDataManager_RenderLoadedMaps(const LandDataManager *landDataMan, ModelAttributes *const modelAttrs)
  {
- #ifdef SDK_PORT_3DS
-     sPortLandTreesOff = landDataMan->inDistortionWorld;
++#ifdef SDK_PORT_3DS
 +    Port_DropVeilstoneNotchSea(landDataMan);
- #endif
++#endif
      for (u8 i = 0; i < QUADRANT_COUNT; i++) {
          if (landDataMan->loadedMaps[i]->mapMatrixIndex != INVALID_MAP_MATRIX_INDEX) {
-@@ -7779,6 +8300,7 @@ void LandDataManager_RenderLoadedMaps(const LandDataManager *landDataMan, ModelA
+ #ifdef SDK_PORT_3DS
+@@ -7440,6 +7962,7 @@ void LandDataManager_RenderLoadedMaps(const LandDataManager *landDataMan, ModelA
      Port_RenderExtrudedColumns(landDataMan);
      Port_RenderStandInMaps(landDataMan);
      Port_RenderMapPieces(landDataMan);

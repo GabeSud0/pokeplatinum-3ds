@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: pokeplatinum-3ds <noreply@users.noreply.github.com>
-Date: Tue, 10 Nov 2026 13:30:00 -0700
-Subject: [PATCH] The follower drawn a little further behind the player
+Date: Tue, 8 Dec 2026 17:16:40 +0000
+Subject: [PATCH 136/137] The follower drawn a little further behind the player
  (SDK_PORT_3DS)
 
 A tile behind the player, the follower's picture (a tile and more wide)
@@ -13,9 +13,9 @@ where it's drawn: its tile, and what it bumps into, are as ever.
 ---
  include/port_follower.h       |  4 ++
  src/overlay005/ov5_021ECC20.c |  3 ++
- src/overlay005/ov5_021F134C.c |  5 +++
+ src/overlay005/ov5_021F134C.c |  6 +++
  src/port_follower.c           | 77 +++++++++++++++++++++++++++++++++++
- 4 files changed, 89 insertions(+)
+ 4 files changed, 90 insertions(+)
 
 diff --git a/include/port_follower.h b/include/port_follower.h
 index cd03bec3..def8fa5f 100644
@@ -47,28 +47,29 @@ index 9f907c55..34eca1b2 100644
  
  void ov5_021ECDFC(MapObject *mapObj, int dir)
 diff --git a/src/overlay005/ov5_021F134C.c b/src/overlay005/ov5_021F134C.c
-index 1e8c24ab..cae068c3 100644
+index 7b7bd09c..157f4fbe 100644
 --- a/src/overlay005/ov5_021F134C.c
 +++ b/src/overlay005/ov5_021F134C.c
-@@ -9,6 +9,8 @@
+@@ -7,6 +7,9 @@
+ 
+ #include "field/field_system.h"
  #include "overlay005/field_effect_manager.h"
- #ifdef SDK_PORT_3DS
- #include "overlay005/ov5_021EB1A0.h"
-+
++#ifdef SDK_PORT_3DS
 +#include "port_follower.h"
- #endif
++#endif
  
  #include "map_object.h"
-@@ -301,6 +303,9 @@ static void ov5_021F1670(OverworldAnimManager *param0, void *param1)
+ #include "overworld_anim_manager.h"
+@@ -297,6 +300,9 @@ static void ov5_021F1670(OverworldAnimManager *param0, void *param1)
          v1.y += (FX32_ONE * -4);
          v1.z += (FX32_ONE * 1);
  
 +#ifdef SDK_PORT_3DS
 +        PortFollower_AddBack(v0->unk_14.unk_08, &v1); // (the follower's: with its picture)
 +#endif
- #ifdef SDK_PORT_3DS
-         // The 3DS remaster's sun shadows: this round shadow's polygons
-         // marked as its object's sprite's own (the sprite's mark, its
+         Simple3D_DrawRenderObj(v4, &v1, &v2, &v3);
+     }
+ }
 diff --git a/src/port_follower.c b/src/port_follower.c
 index 7384055c..b0623c16 100644
 --- a/src/port_follower.c
