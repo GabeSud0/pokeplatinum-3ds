@@ -1687,6 +1687,23 @@ static void test_translucency_and_scene_limits(void)
     CHECK(scene->count==NITRO_GX3D_MAX_POLYGONS);
     CHECK(scene->dropped>0);
 
+    /* On the 3DS's whole 400 x 240 view the polygon RAM is as much bigger
+     * as the view (1.95 times): the DS's 2,049 all kept, 4,000 at most. */
+    reset_geometry();
+    NitroPort_Gx3dSetView(400,240);
+    for(i=0;i<2049u;i++)triangle(0,RGB(31,0,0));
+    swap();
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene->count==2049u);
+    CHECK(scene->dropped==0);
+    reset_geometry();
+    for(i=0;i<4001u;i++)triangle(0,RGB(31,0,0));
+    swap();
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene->count==4000u);
+    CHECK(scene->dropped==1u);
+    NitroPort_Gx3dSetView(256,192);
+
     /* Polygons outside the view take no polygon RAM on the DS: a big map
      * that's mostly off-screen doesn't push out what's drawn after it. */
     reset_geometry();

@@ -1628,8 +1628,8 @@ static void ControlWait(void)
                 static uint16_t image[NITRO_GX3D_WIDTH * NITRO_GX3D_HEIGHT];
                 unsigned matched = 0, polygons = 0;
                 const NitroGx3dScene *mid = NitroPort_Gx3dMidScene(&matched, &polygons);
-                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway", mid ? "made" : "none",
-                              matched, polygons);
+                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway; %u triangles, %u polygons over the DS's limits",
+                              mid ? "made" : "none", matched, polygons, mid ? (unsigned)mid->count : 0u, mid ? (unsigned)mid->dropped : 0u);
                 if (mid) {
                     NitroPort_Gx3dSimulateGpu(mid, image);
                     if (!NitroPort_Gx3dWritePng(arg, image)) {
@@ -1650,8 +1650,8 @@ static void ControlWait(void)
                     w = 256;
                     h = 192;
                 }
-                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway", mid ? "made" : "none",
-                              matched, polygons);
+                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway; %u triangles, %u polygons over the DS's limits",
+                              mid ? "made" : "none", matched, polygons, mid ? (unsigned)mid->count : 0u, mid ? (unsigned)mid->dropped : 0u);
                 if (mid) {
                     NitroPort_Gx3dSimulateGpuSized(mid, image, w, h);
                     if (WritePng(arg, image, w, h) != 0) {

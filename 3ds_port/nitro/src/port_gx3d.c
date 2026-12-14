@@ -870,6 +870,20 @@ static int polygon_hidden(unsigned any,unsigned all)
  * newVertices: the vertices this polygon adds when it isn't clipped (strips
  * share the previous polygon's). A clipped polygon stores its clipped
  * outline instead. */
+/* On the 3DS's wider or taller view the RAMs are as much bigger as the
+ * view is (its area to the DS's 256 x 192): a scene of the wider field
+ * holds what the DS's holds on its smaller one. With the DS's own, the
+ * Distortion World's floors on the wider field went past them (up to 180
+ * polygons a scene over, a log of 2026-12-14): what's drawn last, the
+ * people and the boulders, was left out, in every other picture. */
+static unsigned view_limit(unsigned ds)
+{
+    uint64_t w=s.wideNum==s.wideDen?256u:(uint32_t)s.wideDen;
+    uint64_t h=s.tallNum==s.tallDen?192u:(uint32_t)s.tallDen;
+    uint64_t area=w*h;
+    if(area<=256u*192u)return ds;
+    return (unsigned)((ds*area+256u*192u-1u)/(256u*192u));
+}
 static void end_polygon(unsigned newVertices)
 {
     NitroGx3dScene *scene=dest_scene();
@@ -877,7 +891,7 @@ static void end_polygon(unsigned newVertices)
     sLastTriFirst=scene->count;sLastTriAdded=0;
     if(!sStagedCount)return;
     vertices=sStagedClipped?sStagedVertices:newVertices;
-    if(s.framePolygons>=2048u || s.frameVertices+vertices>6144u){
+    if(s.framePolygons>=view_limit(NITRO_GX3D_MAX_POLYGONS) || s.frameVertices+vertices>view_limit(NITRO_GX3D_MAX_VERTICES)){
         scene->dropped++;
         sDiag.overLimit++;
         return;
