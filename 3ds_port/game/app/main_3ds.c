@@ -55,6 +55,7 @@
 
 #include "platinum.h"
 #include "port_pica.h"
+#include <nitro_port_daylight.h>
 #include <nitro_port_gx3d.h>
 #include <nitro_port_lowermenu.h>
 #include <nitro_port_options.h>
@@ -410,7 +411,9 @@ static volatile bool sSuspended;
  * resolution and scaled down: always, the default; with the slider up
  * only; never), flip on/off, filter3d
  * nearest/smooth/sharp/xbrz/xbrz-smooth, shadows on/off, grade on/off,
- * sun clock/<elevation>,<azimuth> (degrees). */
+ * sun clock/<elevation>,<azimuth> (degrees), daynight on/off (the time of
+ * day's palette and night veil over the field outdoors: on by default;
+ * nitro_port_daylight.h). */
 static void ReadRemasterConfig(bool new3ds)
 {
     FILE *f = fopen(REMASTER_PATH, "r");
@@ -452,6 +455,7 @@ static void ReadRemasterConfig(bool new3ds)
     sCompose.sunFixed = 0;
     sCompose.sunElevation = 55.0f;
     sCompose.sunAzimuth = 32.0f;
+    NitroPort_DaylightSetEnabled(1);
     if (f == NULL) {
         return;
     }
@@ -508,6 +512,8 @@ static void ReadRemasterConfig(bool new3ds)
                 sCompose.shadowDebug = on;
             } else if (strcmp(name, "grade") == 0) {
                 sCompose.grade = on;
+            } else if (strcmp(name, "daynight") == 0) {
+                NitroPort_DaylightSetEnabled(!off);
             } else if (strcmp(name, "sun") == 0) {
                 float e, a;
                 sCompose.sunFixed = 0;

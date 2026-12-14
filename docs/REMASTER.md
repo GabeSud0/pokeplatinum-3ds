@@ -107,6 +107,22 @@ What it does:
   sun (degrees above the ground; from the screen's left, 0, towards its
   top, 90) instead of the clock. The PC runner's `look` command shows it
   in `gpusim`.
+- **The time of day's light** (`daynight`, on by default). Over the
+  field outdoors (the game's light set 0, the one that follows the clock:
+  `NitroPort_DaylightSetArea` from `area_light.c`, patch 0138) a palette
+  for each hour goes over the 3D, on top of the game's own light: warm in
+  the morning and the evening, the game's own colours at midday, cool and
+  darker at night with its darks lifted a little towards blue. At night
+  (and fading in at dusk, out at dawn) a veil darkens the picture towards
+  its edges and the far ground, leaving the player's surroundings as they
+  are. Fourteen hour keys mixed smoothly minute by minute
+  (`nitro/src/port_daylight.c`); the compositor draws it with blending
+  after the 3D and before the layers in front of it (`day_look` in
+  `port_compose_pica.c`: two quads and a 12 x 8 grid), so text boxes and
+  menus are never tinted. The PC runner's `pshot` draws it the same way;
+  `daynight 0|1` and `daytime HH:MM` there turn it off and on and fix its
+  hour. Adapted from Emerald 3DS 0.6.0 (its hour keys and night veil),
+  with its author's permission.
 - **Even pacing.** Each 3D scene is shown a fixed number of V-blanks after
   the game made it, with the 2D the DS would have shown it with (see
   "Timing").
@@ -2713,6 +2729,7 @@ only one newer scene waits.
 | `shadows on` | sun shadows on the 3D (and no round shadow under objects), the sun by the time of day. **Parked on the 3DS** (they hang its GPU; see below): off there until fixed |
 | `shadowdebug on` | debug only (for the sun shadows' hunt, with them on again): wait for GPU completion before/after the sun map, after the opaque scene, and after direct shadow receiving. Slower; the watchdog can identify the outstanding pass. Default off |
 | `grade on` | the colour grade on the 3D's textures, by the time of day |
+| `daynight off` | no time of day's look over the field outdoors (default on: a palette for each hour and the night's veil, see "The time of day's light") |
 | `sun 55,32` | the sun fixed: degrees above the ground, and from the screen's left (0) towards its top (90); `sun clock` (the default) by the time of day |
 | `filter3d xbrz` / `filter3d xbrz-smooth` | the 3D's textures 2x by xBRZ, nearest / bilinear (smooth: no shimmer while the picture moves, but sharp's cost and lines may come back). On trial: the [perf] line's 3D times say what it costs |
 | `flip on` | the 2D layers upside down (if a GPU's texture rows come out the other way round) |

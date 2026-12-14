@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 12:00:00 -0700
+Subject: [PATCH] The field's light set told to the port, for the time of day's look (SDK_PORT_3DS)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The 3DS remaster lays a palette for each hour over the field outdoors,
+and a veil at night (3ds_port/nitro/include/nitro_port_daylight.h). It
+applies only where the game's own light follows the clock: the light
+set 0, the one outdoors. The area light manager says which set the
+field has as it's made, and that there's none once it's freed (a
+battle, a menu over the whole screen, the field changing).
+---
+diff --git a/src/overlay005/area_light.c b/src/overlay005/area_light.c
+--- a/src/overlay005/area_light.c
++++ b/src/overlay005/area_light.c
+@@ -23,6 +23,12 @@
+ static void AreaLightTemplate_Free(AreaLightTemplate **template);
+ static char *AreaLightTemplate_ParseLightAttrs(char *fileIter, GXRgb *lightColor, VecFx16 *lightVector);
+ static char *AreaLightTemplate_ParseColor(char *fileIter, GXRgb *color);
++#ifdef SDK_PORT_3DS
++// The 3DS remaster's time of day's light over the field outdoors
++// (3ds_port/nitro/include/nitro_port_daylight.h): which light set the field
++// has (0 outdoors), -1 once it's gone.
++extern void NitroPort_DaylightSetArea(int archive);
++#endif
+ 
+ AreaLightManager *AreaLightManager_New(ModelAttributes *areaModelAttrs, const u8 archiveID)
+ {
+@@ -45,6 +51,9 @@
+ 
+     areaLightMan->applyToAreaModelAttrs = TRUE;
+     AreaLightManager_ApplyActiveTemplateToAreaModelAttrs(areaLightMan);
++#ifdef SDK_PORT_3DS
++    NitroPort_DaylightSetArea(archiveID);
++#endif
+ 
+     return areaLightMan;
+ }
+@@ -53,6 +62,9 @@
+ {
+     GF_ASSERT(areaLightMan);
+ 
++#ifdef SDK_PORT_3DS
++    NitroPort_DaylightSetArea(-1);
++#endif
+     AreaLightTemplate_Free(&(*areaLightMan)->templates);
+     Heap_FreeExplicit(HEAP_ID_FIELD1, *areaLightMan);
+ 
+-- 
+2.43.0
+

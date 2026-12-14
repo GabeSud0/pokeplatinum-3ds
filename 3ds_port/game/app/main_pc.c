@@ -64,6 +64,7 @@
 
 #include <nitro.h>
 #include <nitro_port.h>
+#include <nitro_port_daylight.h>
 #include <nitro_port_gx3d.h>
 #include <nitro_port_gx3d_vertex.h>
 #include <nitro_port_gx3d_texture.h>
@@ -480,6 +481,8 @@ static void RemasterRender(uint16_t *out)
     static uint16_t spritesUnder[400 * 240];
     int aOnTop = NitroPort_EngineAOnTop() ? 1 : 0;
     int screen, gpuBg, gpuSign, objsUnderSign;
+    NitroDaylight day;
+    int dayLook;
 
     memset(out, 0, 320 * 384 * sizeof(out[0]));
     for (screen = 0; screen < 2; screen++) {
@@ -562,6 +565,7 @@ static void RemasterRender(uint16_t *out)
             outH = sPixelShot != NULL && screen == 0 && sPixelShotScreen == 0 ? 240 : 192;
         }
         left = (320 - outW) / 2;
+        dayLook = screen == 0 && split.has3d && NitroPort_DaylightNow(&day);
         if (split.has3d) {
             /* the newest 3D image, as the 2D renderer would take it */
             const uint16_t *img = NitroPort_Gx3dAcquireImage();
@@ -669,6 +673,23 @@ static void RemasterRender(uint16_t *out)
                         }
                         c = m;
                     }
+                }
+                if (dayLook) {
+                    /* (the time of day's look over the 3D, as the 3DS's
+                     * compositor blends it: port_compose_pica.c day_look) */
+                    float a = day.veilAmount * NitroPort_DaylightVeilShape(((float)x + 0.5f) / (float)outW,
+                                                                         ((float)y + 0.5f) / (float)outH);
+                    uint16_t m = 0;
+                    int k;
+
+                    for (k = 0; k < 3; k++) {
+                        float v = (float)((c >> (5 * k)) & 31) / 31.0f * day.gain[k] + day.lift[k];
+
+                        v = v > 1.0f ? 1.0f : v;
+                        v += (day.veil[k] - v) * a;
+                        m |= (uint16_t)((int)(v * 31.0f + 0.5f) << (5 * k));
+                    }
+                    c = m;
                 }
                 if (gpuBg >= 0) {
                     /* (the 3DS's compositor: its picture, repeated and
@@ -1357,6 +1378,10 @@ void NitroPort_Log(const char *fmt, ...)
  *   pshot PATH       the upper screen at its own size (pixelfield 1: 400 x
  *                    240), its 3D as the 3DS's GPU draws it
  *   pixelfield 0|1   the field at the DS's pixel size (NitroPort_SetPixelField)
+ *   daynight 0|1     the time of day's look over the field outdoors off or on
+ *                    (nitro_port_daylight.h; pshot draws it)
+ *   daytime HH:MM    the look at that time (the game's own light keeps the
+ *                    clock's: TZ), or `daytime clock`
  *   viewsim PATH     gpusim at the view's own size (view W H)
  *   view W H         the 3D's view: 320 192 (--wide), 400 240 (the field at
  *                    the DS's pixel size on the whole 3DS screen)
@@ -1575,6 +1600,12 @@ static void ControlWait(void)
                 }
             } else if (sscanf(line, "pixelfield %ld", &a) == 1) {
                 NitroPort_SetPixelField((int)a);
+            } else if (sscanf(line, "daynight %ld", &a) == 1) {
+                NitroPort_DaylightSetEnabled((int)a);
+            } else if (strncmp(line, "daytime ", 8) == 0) {
+                int hh, mm;
+
+                NitroPort_DaylightSetMinute(sscanf(line + 8, "%d:%d", &hh, &mm) == 2 ? hh * 60 + mm : -1);
             } else if (sscanf(line, "rshot %1023s", arg) == 1) {
                 if (RemasterShot(arg) != 0) {
                     NitroPort_Log("[pc] control: can't write %s", arg);
