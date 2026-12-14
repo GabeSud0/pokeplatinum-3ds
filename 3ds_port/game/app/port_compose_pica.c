@@ -47,6 +47,7 @@
  */
 #ifdef __3DS__
 #include "port_pica.h"
+#include <nitro_port_daylight.h>
 #include <nitro_port_lowermenu.h>
 #include <nitro_port_upscale.h>
 #include <math.h>
@@ -382,7 +383,12 @@ static int sQuadVertices;
  * menu's panel put together, 96 at most: PANEL_PIECES_MAX, their sides and
  * brightness; engine A's sprites drawn here, each eye's: draw_gpu_objs) */
 #define CIRCLE_SEGMENTS 96
-#define MAX_QUAD_VERTICES (6 * (32 + 2 * 24 + 96 + 2 * 2 * NITRO_GPU_OBJ_MAX + 2 * CIRCLE_SEGMENTS))
+/* The time of day's night veil (day_look): a grid of quads, each corner
+ * its own strength. */
+#define VEIL_COLS 12
+#define VEIL_ROWS 8
+#define DAYLIGHT_QUADS (2 + VEIL_COLS * VEIL_ROWS)
+#define MAX_QUAD_VERTICES (6 * (32 + 2 * 24 + 96 + 2 * 2 * NITRO_GPU_OBJ_MAX + 2 * CIRCLE_SEGMENTS + 2 * DAYLIGHT_QUADS))
 /* An H-blank effect's 3D drawn once an eye into a texture (draw_slices):
  * the texture, a framebuffer too (the screen's 240 x 400 or 320 at its
  * corner: its sides powers of two, the framebuffer's width its stride),
@@ -2744,6 +2750,88 @@ static void tint_3d(const ComposeLayers *info, const PicaRect *rect)
     }
 }
 
+/* The time of day's look over the 3D (nitro_port_daylight.h), outdoors in
+ * the field: c * gain + lift, as blending can (dst * (1 + up) for a gain
+ * above 1, then dst * down + lift with down the blending's constant), then
+ * the night's veil over it, a grid of quads whose corners carry its
+ * strength there (alpha) in its colour. Adapted from Emerald 3DS's
+ * DrawNightVeil (github.com/ZallaxDev/emerald-3ds), with its author's
+ * permission. */
+static u32 unit_rgb(const float *c, float scale, float alpha)
+{
+    u32 out = 0;
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        float v = c[k] * scale;
+
+        v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+        out |= (u32)(v * 255.0f + 0.5f) << (24 - 8 * k);
+    }
+    alpha = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
+    return out | (u32)(alpha * 255.0f + 0.5f);
+}
+
+static void day_look(const PicaRect *rect)
+{
+    static const int corner[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
+    NitroDaylight d;
+    float up[3], down[3];
+    int k, row, col, anyUp = 0, anyDown = 0;
+
+    extern u32 gpuCmdBufSize, gpuCmdBufOffset;
+
+    if (!NitroPort_DaylightNow(&d)) {
+        return;
+    }
+    for (k = 0; k < 3; k++) {
+        up[k] = d.gain[k] > 1.0f ? d.gain[k] - 1.0f : 0.0f;
+        down[k] = d.gain[k] < 1.0f ? d.gain[k] : 1.0f;
+        anyUp |= up[k] > 0.002f;
+        anyDown |= down[k] < 0.998f || d.lift[k] > 0.002f;
+    }
+    quad_combiner(0);
+    if (anyUp) {
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ONE, GPU_ZERO, GPU_ONE);
+        quad(rect->x0, rect->y0, rect->x1, rect->y1, 0.0f, 0, 0, 0, 0, unit_rgb(up, 1.0f, 1.0f));
+    }
+    if (anyDown) {
+        /* (C3D_BlendingColor: 0xAABBGGRR) */
+        u32 c = unit_rgb(down, 1.0f, 1.0f);
+
+        C3D_BlendingColor((c >> 24) | ((c >> 8) & 0xFF00u) | ((c << 8) & 0xFF0000u) | 0xFF000000u);
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_CONSTANT_COLOR, GPU_ZERO, GPU_ONE);
+        quad(rect->x0, rect->y0, rect->x1, rect->y1, 0.0f, 0, 0, 0, 0, unit_rgb(d.lift, 1.0f, 1.0f));
+    }
+    if (d.veilAmount < 0.004f || sQuadVertices + 6 * VEIL_COLS * VEIL_ROWS > MAX_QUAD_VERTICES ||
+        gpuCmdBufSize - gpuCmdBufOffset < 1024u) {
+        return;
+    }
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
+    for (row = 0; row < VEIL_ROWS; row++) {
+        for (col = 0; col < VEIL_COLS; col++) {
+            for (k = 0; k < 6; k++) {
+                NitroGx3dGpuVertex *v = &sQuads[sQuadVertices + (row * VEIL_COLS + col) * 6 + k];
+                float u = (float)(col + corner[k][0]) / VEIL_COLS, w = (float)(row + corner[k][1]) / VEIL_ROWS;
+                u32 c = unit_rgb(d.veil, 1.0f, d.veilAmount * NitroPort_DaylightVeilShape(u, w));
+
+                v->position[0] = rect->x0 + (rect->x1 - rect->x0) * u;
+                v->position[1] = rect->y0 + (rect->y1 - rect->y0) * w;
+                v->position[2] = 0.0f;
+                v->position[3] = 1.0f;
+                v->color[0] = (uint8_t)(c >> 24);
+                v->color[1] = (uint8_t)(c >> 16);
+                v->color[2] = (uint8_t)(c >> 8);
+                v->color[3] = (uint8_t)c;
+                v->uv[0] = v->uv[1] = 0.0f;
+            }
+        }
+    }
+    NitroPort_PicaBindVertices(sQuads);
+    C3D_DrawArrays(GPU_TRIANGLES, sQuadVertices, 6 * VEIL_COLS * VEIL_ROWS);
+    sQuadVertices += 6 * VEIL_COLS * VEIL_ROWS;
+}
+
 /* The master brightness: the whole screen towards white or black by
  * factor / 16 (the menu's frame too, on the lower screen: it fades with
  * the game's). */
@@ -4595,6 +4683,9 @@ static void draw_screen(Screen *scr, int eye, const LayerSet *set, const NitroGx
         if (nruns == 1 && !sliced) {
             tint_3d(info, &rect3d);   /* (draw_slices': over its quads) */
         }
+        /* 4a. The time of day's look over the field outdoors (once, over
+         * the whole 3D: its lines' runs and slices too). */
+        day_look(&base);
         /* 4b. A BG drawn here, in front of the 3D and behind the rest (the
          * field's weather: ComposeLayers.gpuBg), from its picture, repeated
          * and scrolled as the 3D scene had it, blended onto the 3D as the

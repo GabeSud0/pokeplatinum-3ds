@@ -378,6 +378,12 @@ $(SHADOW_TEST_BIN): tests/test_shadow.c src/port_shadow.c include/nitro_port_sha
 	@mkdir -p $(dir $@)
 	$(CC) $(PORT_CFLAGS) $(LDFLAGS) -Iinclude tests/test_shadow.c src/port_shadow.c -lm -o $@
 
+# The time of day's look (port_daylight.c): plain C, no SDK.
+DAYLIGHT_TEST_BIN := $(OUT)/test_daylight
+$(DAYLIGHT_TEST_BIN): tests/test_daylight.c src/port_daylight.c include/nitro_port_daylight.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PORT_CFLAGS) $(LDFLAGS) -Iinclude tests/test_daylight.c src/port_daylight.c -lm -o $@
+
 # Same scenes with and without the geometry thread, for a recording of the
 # game (the PC runner's --gx-record FILE): make replay, then
 # build/host/gx3d_replay FILE. Not run by `make test`.
@@ -386,7 +392,7 @@ $(GX3D_REPLAY_BIN): tests/gx3d_replay.c $(LIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LIB) -lm -pthread -o $@
 replay: $(GX3D_REPLAY_BIN)
 
-test: $(TEST_BIN) $(FS_TEST_BIN) $(FS_FIXTURE_STAMP) $(THREAD_TEST_BIN) $(ARM7_TEST_BIN) $(SOUND_CHIP_TEST_BIN) $(SOUND_SEQ_TEST_BIN) $(RENDER_TEST_BIN) $(GX3D_TEST_BIN) $(GX3D_PLUMBING_TEST_BIN) $(VRAM_TRANSFER_TEST_BIN) $(UPSCALE_TEST_BIN) $(XBRZ_TEST_BIN) $(SHADOW_TEST_BIN) $(LOWERMENU_TEST_BIN) $(OPTIONS_TEST_BIN) $(SPEED_TEST_BIN)
+test: $(TEST_BIN) $(FS_TEST_BIN) $(FS_FIXTURE_STAMP) $(THREAD_TEST_BIN) $(ARM7_TEST_BIN) $(SOUND_CHIP_TEST_BIN) $(SOUND_SEQ_TEST_BIN) $(RENDER_TEST_BIN) $(GX3D_TEST_BIN) $(GX3D_PLUMBING_TEST_BIN) $(VRAM_TRANSFER_TEST_BIN) $(UPSCALE_TEST_BIN) $(XBRZ_TEST_BIN) $(SHADOW_TEST_BIN) $(DAYLIGHT_TEST_BIN) $(LOWERMENU_TEST_BIN) $(OPTIONS_TEST_BIN) $(SPEED_TEST_BIN)
 	./$(TEST_BIN)
 	./$(FS_TEST_BIN) $(FS_FIXTURE_DIR)
 	./$(THREAD_TEST_BIN)
@@ -403,6 +409,7 @@ test: $(TEST_BIN) $(FS_TEST_BIN) $(FS_FIXTURE_STAMP) $(THREAD_TEST_BIN) $(ARM7_T
 	./$(SPEED_TEST_BIN)
 	./$(XBRZ_TEST_BIN)
 	./$(SHADOW_TEST_BIN)
+	./$(DAYLIGHT_TEST_BIN)
 
 clean:
 	rm -rf build
