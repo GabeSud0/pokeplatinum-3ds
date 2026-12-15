@@ -3200,17 +3200,27 @@ static int BgTextBlank(const u8 *io, const u8 *vram, int bg);
  * layer (the picture's over), when no alpha blending is on any of those
  * BGs (the DS would blend them with the sprites). *under (if not NULL):
  * 1 + the priority some are behind (NitroRender2DSplit.gpuObjsUnder), or
- * 0.
+ * 0. behind3d (not NULL: NitroPort_SpritesBehind3dOn, the Distortion
+ * World's clouds): sprites behind the 3D too, affine ones as well, each in
+ * front of every BG behind the 3D (drawn by the compositor over the picture
+ * behind it, before the 3D; with the 3D alpha blended onto what's behind
+ * it, OBJs among what it's blended onto); *behind3d 1 + the 3D's priority
+ * when some are (NitroRender2DSplit.gpuObjsBehind3d), else 0.
  * vram: the BGs' maps and tiles. */
 static int GpuObjsOf(const u8 *io, const u8 *oam, int lines, const u8 *vram, int mode, int signBg, int bandBg,
-                     int *under)
+                     int *under, int *behind3d)
 {
     u32 dispcnt = Rd32(io, 0);
     u16 bldcnt = Rd16(io, 0x50), winin = Rd16(io, 0x48), winout = Rd16(io, 0x4A);
     int bg, i, front = 3, behind = -1, prio3d = Rd16(io, 8) & 3, overMax = -1, overBlended = 0, anyUnder = 0;
+    int anyBehind3d = 0;
+    u8 bgsBehind3d = 0;   /* (the priorities of the BGs behind the 3D, a bit each) */
 
     if (under != NULL) {
         *under = 0;
+    }
+    if (behind3d != NULL) {
+        *behind3d = 0;
     }
 
     if (lines || (dispcnt & 0x8000) || ((dispcnt >> 16) & 3) != 1 || (dispcnt & 0x108) != 0x108) {
@@ -3226,40 +3236,6 @@ static int GpuObjsOf(const u8 *io, const u8 *oam, int lines, const u8 *vram, int
         if (!(winout & 0x10) || ((dispcnt & 0x2000) && !(winin & 0x10)) || ((dispcnt & 0x4000) && !(winin & 0x1000))) {
             return 0;   /* (a window hides them somewhere) */
         }
-    }
-    if (mode == 3) {
-        /* (the Distortion World's clouds, turning as they drift: affine
-         * ones too, all behind the 3D, each in front of every BG behind
-         * it, drawn by the compositor over the picture behind the 3D; with
-         * the 3D alpha blended onto what's behind it, they're among what
-         * it's blended onto, as those BGs are) */
-        int nearest = 4;
-
-        if (((bldcnt >> 6) & 3) == 1 && (bldcnt & 1) && !(bldcnt & 0x1000)) {
-            return 0;
-        }
-        for (i = 0; i < 128; i++) {
-            u16 a0 = Rd16(oam, (u32)i * 8), a2 = Rd16(oam, (u32)i * 8 + 4);
-            int prio = (a2 >> 10) & 3;
-
-            if ((!(a0 & 0x100) && (a0 & 0x200)) || (a0 >> 14) == 3) {
-                continue;   /* (hidden) */
-            }
-            if ((a0 & 0x1000) || ((a0 >> 10) & 3) != 0 || prio <= prio3d) {
-                return 0;   /* (mosaic, not a normal one, or not behind the 3D) */
-            }
-            if (prio < nearest) {
-                nearest = prio;
-            }
-        }
-        for (bg = 1; bg < 4; bg++) {
-            int prio = Rd16(io, 8 + bg * 2) & 3;
-
-            if ((dispcnt & (0x100u << bg)) && prio >= prio3d && prio < nearest) {
-                return 0;   /* (a BG behind the 3D in front of one of them) */
-            }
-        }
-        return 1;
     }
     if (mode == 2 && signBg >= 1 && signBg <= 3 && (dispcnt & (0x100u << signBg))) {
         behind = Rd16(io, 8 + signBg * 2) & 3;   /* (each sprite behind the sign) */
@@ -3288,12 +3264,28 @@ static int GpuObjsOf(const u8 *io, const u8 *oam, int lines, const u8 *vram, int
             }
         }
     }
+    for (bg = 1; bg < 4; bg++) {
+        int prio = Rd16(io, 8 + bg * 2) & 3;
+
+        if ((dispcnt & (0x100u << bg)) && prio >= prio3d) {
+            bgsBehind3d |= (u8)(1u << prio);
+        }
+    }
     for (i = 0; i < 128; i++) {
         u16 a0 = Rd16(oam, (u32)i * 8), a2 = Rd16(oam, (u32)i * 8 + 4);
         int prio = (a2 >> 10) & 3;
 
         if ((!(a0 & 0x100) && (a0 & 0x200)) || (a0 >> 14) == 3) {
             continue;   /* (hidden) */
+        }
+        if (behind3d != NULL && prio > prio3d) {
+            /* (behind the 3D: in front of every BG behind it, a BG of its
+             * priority too; no mosaic, a normal one) */
+            if ((a0 & 0x1000) || ((a0 >> 10) & 3) != 0 || (bgsBehind3d & ((1u << prio) - 1u))) {
+                return 0;
+            }
+            anyBehind3d = 1;
+            continue;
         }
         if ((a0 & 0x100) || (a0 & 0x1000) || ((a0 >> 10) & 3) != 0 || (behind >= 0 && prio <= behind)) {
             return 0;   /* (affine, mosaic, not a normal one; or in front of the sign) */
@@ -3306,8 +3298,14 @@ static int GpuObjsOf(const u8 *io, const u8 *oam, int lines, const u8 *vram, int
             anyUnder = 1;
         }
     }
+    if (anyBehind3d && ((bldcnt >> 6) & 3) == 1 && (bldcnt & 1) && !(bldcnt & 0x1000)) {
+        return 0;   /* (the 3D blended onto what's behind it, not onto them) */
+    }
     if (under != NULL && anyUnder) {
         *under = 1 + overMax;
+    }
+    if (behind3d != NULL && anyBehind3d) {
+        *behind3d = 1 + prio3d;
     }
     return 1;
 }
@@ -3541,7 +3539,7 @@ static struct {
  * it, when they can be: TRUE then, with them in split. */
 static BOOL GpuObjsLeaveOut(const Engine *e, const ObjFrame *f, u32 dispcnt, NitroRender2DSplit *split)
 {
-    int under = 0;
+    int under = 0, behind3d = 0;
 
     if (e->isA && !split->gpuObjs) {
         __atomic_store_n(&sGpuObjCanvas.valid, 0, __ATOMIC_RELEASE);   /* (not asked for: no places) */
@@ -3555,7 +3553,8 @@ static BOOL GpuObjsLeaveOut(const Engine *e, const ObjFrame *f, u32 dispcnt, Nit
     if (!split->gpuObjs || split->gpuObj == NULL || split->gpuObjAtlas == NULL || !e->isA || !split->has3d ||
         e->squeeze || (sGpuObjsRefused && split->gpuObjs < 2) ||
         !GpuObjsOf(e->io, e->oam, e->lines != NULL, e->bgVram, split->gpuObjs,
-                   split->gpuSignLeftOut ? __builtin_ctz((unsigned)split->gpuSignLeftOut) : -1, e->rowsBg, &under)) {
+                   split->gpuSignLeftOut ? __builtin_ctz((unsigned)split->gpuSignLeftOut) : -1, e->rowsBg, &under,
+                   NitroPort_SpritesBehind3dOn() ? &behind3d : NULL)) {
         return FALSE;
     }
     uint64_t objStart = ClockNow();
@@ -3572,7 +3571,7 @@ static BOOL GpuObjsLeaveOut(const Engine *e, const ObjFrame *f, u32 dispcnt, Nit
          * their places not a change again) */
         sGpuObjsRefused = 0;
     }
-    split->gpuObjsBehind3d = split->gpuObjs == 3;
+    split->gpuObjsBehind3d = behind3d;
     /* (any behind a band's BG the compositor draws, or behind the BGs in
      * front of the 3D: under that layer) */
     split->gpuObjsUnder = under;
@@ -5907,9 +5906,11 @@ static int GpuBgRowsOf(const u8 *io, const u8 (*lines)[NITRO_LINE_REGS], const u
 static int GpuBandRowsOf(const u8 *io, const u8 (*lines)[NITRO_LINE_REGS], const u8 *oam, const u8 *vram, int objsMode,
                          int skipBg, int *top, int *bottom, int *lo, int *hi)
 {
-    int bg = GpuBgRowsOf(io, lines, oam, vram, objsMode != 0, skipBg, top, bottom, lo, hi);
+    int bg = GpuBgRowsOf(io, lines, oam, vram, objsMode != 0, skipBg, top, bottom, lo, hi), behind3d = 0;
 
-    if (bg >= 0 && objsMode != 0 && !GpuObjsOf(io, oam, lines != NULL, vram, objsMode, -1, bg < 4 ? bg : -1, NULL)) {
+    if (bg >= 0 && objsMode != 0 &&
+        !GpuObjsOf(io, oam, lines != NULL, vram, objsMode, -1, bg < 4 ? bg : -1, NULL,
+                   NitroPort_SpritesBehind3dOn() ? &behind3d : NULL)) {
         bg = GpuBgRowsOf(io, lines, oam, vram, 0, skipBg, top, bottom, lo, hi);
     }
     return bg;
@@ -7885,11 +7886,13 @@ int NitroPort_Render2DSplitIfChanged(int engine, u16 *under, NitroRender2DSplit 
     if (e == 0 && split->gpuObjs && split->gpuObj != NULL && split->gpuObjAtlas != NULL && !split->stretch &&
         !sGpuObjsRefused) {
         const State2D *st = &sState[0];
+        int behind3d = 0;
 
         gpuObjs = GpuObjsOf(split->snapshot ? st->io : NitroPort_IoReg, split->snapshot ? st->oam : NitroPort_Oam,
                             split->snapshot ? st->lines : NitroPort_LineRegs.active,
                             split->snapshot ? sMapShadowA : NitroPort_BgVram, split->gpuObjs, gpuSign,
-                            gpuCircle == 5 && rowsBg < 4 ? rowsBg : -1, NULL);
+                            gpuCircle == 5 && rowsBg < 4 ? rowsBg : -1, NULL,
+                            NitroPort_SpritesBehind3dOn() ? &behind3d : NULL);
     }
     small = SmallSignatureOf(e, split, gpuBg, gpuObjs, gpuCircle, rowsShown, 0, gpuSign, signMasked);
     /* The small parts changed (a scroll, a sprite, a colour: most frames of

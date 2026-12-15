@@ -94,10 +94,11 @@ typedef struct NitroRender2DSplit {
      * before that layer, over the rest, and the others after it; 0 none
      * (all in front of it all). */
     int gpuObjsUnder;
-    /* (the sprites left out, gpuObjs 3: the Distortion World's clouds) All
-     * of them behind the 3D, in front of everything else in the picture
-     * behind it (under): the compositor drawing them over under, before
-     * the 3D (1); 0 not. */
+    /* (the sprites left out, NitroPort_SpritesBehind3dOn: the Distortion
+     * World's clouds) Those behind the 3D, in front of everything else in
+     * the picture behind it (under): 1 + the 3D's priority (their OAM
+     * priority above it), the compositor drawing them over under, before
+     * the 3D, and the others as it would without them; 0 none. */
     int gpuObjsBehind3d;
     /* (asked for with gpuCircle, below) A circle fade's window left out
      * of the picture for the compositor to draw (1): the picture drawn as

@@ -478,7 +478,7 @@ static void RemasterRender(uint16_t *out)
     static uint16_t gpuObjAtlas[NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H], sprites[400 * 240];
     /* (those behind the layer in front of the 3D: split.gpuObjsUnder) */
     static uint16_t spritesUnder[400 * 240];
-    /* (all of them behind the 3D, the Distortion World's clouds:
+    /* (those behind the 3D, the Distortion World's clouds:
      * split.gpuObjsBehind3d) */
     static uint16_t spritesBehind3d[400 * 240];
     int aOnTop = NitroPort_EngineAOnTop() ? 1 : 0;
@@ -538,7 +538,8 @@ static void RemasterRender(uint16_t *out)
             memset(spritesBehind3d, 0, sizeof(spritesBehind3d));
             for (k = 0; k < split.gpuObjCount; k++) {
                 const NitroGpuObj *o = &gpuObj[k];
-                uint16_t *layer = split.gpuObjsBehind3d ? spritesBehind3d
+                uint16_t *layer = split.gpuObjsBehind3d && (int)((o->key >> 10) & 3) > split.gpuObjsBehind3d - 1
+                                      ? spritesBehind3d
                                   : split.gpuObjsUnder && (int)((o->key >> 10) & 3) > split.gpuObjsUnder - 1
                                       ? spritesUnder
                                       : sprites;
@@ -652,8 +653,8 @@ static void RemasterRender(uint16_t *out)
                 int cx = split.stretch ? x * width / outW : x, cy = split.stretch ? y * height / outH : y;
                 uint16_t c = under[cy * width + cx];
 
-                /* (all the sprites behind the 3D: over the picture behind
-                 * it, as the 3DS's compositor draws them) */
+                /* (the sprites behind the 3D: over the picture behind it,
+                 * as the 3DS's compositor draws them) */
                 if (split.gpuObjsLeftOut && split.gpuObjsBehind3d && (spritesBehind3d[cy * width + cx] & 0x8000)) {
                     c = spritesBehind3d[cy * width + cx] & 0x7FFF;
                 }

@@ -274,6 +274,11 @@ void NitroPort_SetSpritesBehind3d(int on)
     __atomic_store_n(&sSpritesBehind3d, on != 0, __ATOMIC_RELEASE);
 }
 
+int NitroPort_SpritesBehind3dOn(void)
+{
+    return __atomic_load_n(&sSpritesBehind3d, __ATOMIC_ACQUIRE);
+}
+
 int NitroPort_GpuSprites(void)
 {
     int mode = __atomic_load_n(&sFieldCells, __ATOMIC_ACQUIRE)        ? 1

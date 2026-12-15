@@ -3932,9 +3932,11 @@ static void draw_affine_obj(const NitroGpuObj *o, const NitroGpuObj *g, const Pi
  * picture of what it shows (one the set has no picture of isn't drawn: the
  * next set has it). Back to front, cut at the picture's edges. With some
  * behind the layer in front of the 3D (under: ComposeLayers.gpuObjsUnder,
- * 0 none): those (behind) or the others only. */
+ * 0 none): those (behind) or the others only. With some behind the 3D
+ * (b3d: ComposeLayers.gpuObjsBehind3d, 0 none): those alone (only3d), or
+ * the others. */
 static void draw_gpu_objs(const LayerSet *set, const NitroGx3dScene *scene, const PicaRect *pic, float sx, float sy,
-                          int linear, int under, int behind)
+                          int linear, int under, int behind, int b3d, int only3d)
 {
     /* (cut to sObjClip's lines, the screen's: a BG's band closed further
      * than the game's, its sprites only in it) */
@@ -3969,6 +3971,9 @@ static void draw_gpu_objs(const LayerSet *set, const NitroGx3dScene *scene, cons
         int i;
 
         /* (its priority, OAM's: in its key) */
+        if (b3d && ((int)((o->key >> 10) & 3) > b3d - 1) != (only3d != 0)) {
+            continue;
+        }
         if (under && ((int)((o->key >> 10) & 3) > under - 1) != (behind != 0)) {
             continue;
         }
@@ -4437,19 +4442,19 @@ static int draw_slices(const Screen *scr, int eye, const LayerSet *set, const Sl
  * one's closing (its lines bandY to bandR - 1, of rows). With some behind
  * the layer in front of the 3D (ComposeLayers.gpuObjsUnder: a band's BG,
  * or the text box): those (behind, step 5, before that layer; not cut: a
- * weather's drops over the field) or the others only. All of them behind
- * the 3D (ComposeLayers.gpuObjsBehind3d: the Distortion World's clouds):
- * only at step 1b (behind 2), over the picture behind it. */
+ * weather's drops over the field) or the others only. Those behind the 3D
+ * (ComposeLayers.gpuObjsBehind3d: the Distortion World's clouds) only at
+ * step 1b (behind 2), over the picture behind it. */
 static void draw_gpu_objs_step(const ComposeLayers *info, const LayerSet *set, const NitroGx3dScene *scene,
                                const PicaRect *pic, float scale, int rows, int bandY, int bandR, int linear,
                                int behind)
 {
-    int under = info->gpuObjsUnder;
+    int under = info->gpuObjsUnder, only3d = behind == 2;
 
-    if ((behind == 2) != (info->gpuObjsBehind3d != 0)) {
-        return;
-    }
-    if (behind == 2) {
+    if (only3d) {
+        if (!info->gpuObjsBehind3d) {
+            return;
+        }
         under = 0;
         behind = 0;
     } else if (behind && !under) {
@@ -4461,7 +4466,7 @@ static void draw_gpu_objs_step(const ComposeLayers *info, const LayerSet *set, c
          * sprites in it only, the cut-in's wind and Pokemon closed away
          * with it; over the field the dots and the Pokemon's parts
          * showed for a few frames after it closed, 2026-11-01) */
-        sObjClip.on = !behind && info->gpuCircle == 3 &&
+        sObjClip.on = !behind && !only3d && info->gpuCircle == 3 &&
                       (sBgBand.vTop > 0.0f || sBgBand.vBottom > 0.0f || sBgBand.y > (float)sBgBand.wantY + 0.5f ||
                        sBgBand.r < (float)sBgBand.wantR - 0.5f);
         if (sObjClip.on) {
@@ -4469,7 +4474,8 @@ static void draw_gpu_objs_step(const ComposeLayers *info, const LayerSet *set, c
             sObjClip.y1 = pic->y0 + (float)(sConfig.flipV ? rows - bandY : bandR) * scale;
         }
         if (!sObjClip.on || sObjClip.y1 > sObjClip.y0) {
-            draw_gpu_objs(set, scene, pic, scale, (pic->y1 - pic->y0) / (float)rows, linear, under, behind);
+            draw_gpu_objs(set, scene, pic, scale, (pic->y1 - pic->y0) / (float)rows, linear, under, behind,
+                          info->gpuObjsBehind3d, only3d);
         }
         sObjClip.on = 0;
     }
@@ -4560,9 +4566,9 @@ static void draw_screen(Screen *scr, int eye, const LayerSet *set, const NitroGx
         quad_combiner(1);
         quad(pic.x0, pic.y0, pic.x1, pic.y1, 0.0f, 0, vTop, u1, vBottom, 0xFFFFFFFFu);
     }
-    /* 1b. Engine A's sprites, all behind the 3D (ComposeLayers.
-     * gpuObjsBehind3d: the Distortion World's clouds, turning as they
-     * drift), over that picture: drawn in it, it was drawn again 7 or 8
+    /* 1b. Engine A's sprites behind the 3D (ComposeLayers.gpuObjsBehind3d:
+     * the Distortion World's clouds, turning as they drift), over that
+     * picture: drawn in it, it was drawn again 7 or 8
      * times a second as they moved, ~25 ms each on the geometry's core,
      * the 3D's scenes giving way (a New 3DS, 2026-12-15). */
     if (info->gpuObjsBehind3d) {
