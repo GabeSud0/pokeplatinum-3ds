@@ -257,6 +257,7 @@ int NitroPort_WideWindows(int engine, int bg, NitroWideWindow *out, int max)
 static int sForcePictures = -1;
 static volatile int sFieldCells;      /* (NitroPort_SetFieldCells) */
 static volatile int sWeatherSprites;  /* (NitroPort_SetWeatherSprites) */
+static volatile int sSpritesBehind3d; /* (NitroPort_SetSpritesBehind3d) */
 
 void NitroPort_SetFieldCells(int on)
 {
@@ -268,11 +269,17 @@ void NitroPort_SetWeatherSprites(int on)
     __atomic_store_n(&sWeatherSprites, on != 0, __ATOMIC_RELEASE);
 }
 
+void NitroPort_SetSpritesBehind3d(int on)
+{
+    __atomic_store_n(&sSpritesBehind3d, on != 0, __ATOMIC_RELEASE);
+}
+
 int NitroPort_GpuSprites(void)
 {
-    int mode = __atomic_load_n(&sFieldCells, __ATOMIC_ACQUIRE)       ? 1
-               : __atomic_load_n(&sWeatherSprites, __ATOMIC_ACQUIRE) ? 2
-                                                                     : 0;
+    int mode = __atomic_load_n(&sFieldCells, __ATOMIC_ACQUIRE)        ? 1
+               : __atomic_load_n(&sWeatherSprites, __ATOMIC_ACQUIRE)  ? 2
+               : __atomic_load_n(&sSpritesBehind3d, __ATOMIC_ACQUIRE) ? 3
+                                                                      : 0;
 
     return mode && NitroPort_OverlayLoadedNamed("overlay5") && !NitroPort_OverlayLoadedNamed("battle") ? mode : 0;
 }

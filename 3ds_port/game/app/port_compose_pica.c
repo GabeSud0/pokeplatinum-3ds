@@ -2162,6 +2162,63 @@ static void quad(float x0, float y0, float x1, float y1, float z, float u0, floa
     sQuadVertices += 6;
 }
 
+/* A convex polygon (n corners, 3 to 16: x, y on the screen, u, v the
+ * texture's, in order round it), textured, as a fan of triangles. */
+static void poly(const float (*corner)[4], int n)
+{
+    int i, k, v = 0;
+
+    extern u32 gpuCmdBufSize, gpuCmdBufOffset;
+
+    if (n < 3 || n > 16 || sQuadVertices + (n - 2) * 3 > MAX_QUAD_VERTICES || gpuCmdBufSize - gpuCmdBufOffset < 1024u) {
+        return;   /* (no room: in the quads, or in the command list) */
+    }
+    for (i = 1; i + 1 < n; i++) {
+        for (k = 0; k < 3; k++, v++) {
+            const float *c = corner[k == 0 ? 0 : i + k - 1];
+            NitroGx3dGpuVertex *out = &sQuads[sQuadVertices + v];
+
+            out->position[0] = c[0];
+            out->position[1] = c[1];
+            out->position[2] = 0.0f;
+            out->position[3] = 1.0f;
+            out->color[0] = out->color[1] = out->color[2] = out->color[3] = 0xFF;
+            out->uv[0] = c[2];
+            out->uv[1] = c[3];
+        }
+    }
+    NitroPort_PicaBindVertices(sQuads);
+    C3D_DrawArrays(GPU_TRIANGLES, sQuadVertices, v);
+    sQuadVertices += v;
+}
+
+/* (poly's corners) A polygon cut to one side of a line (axis 0: x, 1: y)
+ * at value, the side greater than it (keep 1) or less (-1): its corners
+ * into out, how many. */
+static int poly_cut(const float (*in)[4], int n, float (*out)[4], int axis, float value, int keep)
+{
+    int i, m = 0;
+
+    for (i = 0; i < n && m < 15; i++) {
+        const float *a = in[i], *b = in[(i + 1) % n];
+        float da = (a[axis] - value) * (float)keep, db = (b[axis] - value) * (float)keep;
+
+        if (da >= 0.0f) {
+            memcpy(out[m++], a, sizeof(out[0]));
+        }
+        if ((da >= 0.0f) != (db >= 0.0f)) {
+            float t = da / (da - db);
+            int k;
+
+            for (k = 0; k < 4; k++) {
+                out[m][k] = a[k] + (b[k] - a[k]) * t;
+            }
+            m++;
+        }
+    }
+    return m;
+}
+
 /* The combiner for a quad: the texture, or the vertex colour. */
 static void quad_combiner(int textured)
 {
@@ -3807,6 +3864,64 @@ static struct {
     float y0, y1;
 } sObjClip;
 
+/* (draw_gpu_objs) An affine sprite (the Distortion World's clouds, turned
+ * and scaled as they drift: NitroGpuObj.affine) where o has it, its pixels
+ * g's in the texture: the part of its box where its matrix finds its
+ * pixels, as a polygon, cut to the picture (x) and the lines y0 to y1. Its
+ * texture's coordinates along it, so the GPU finds them as the DS does:
+ * the pixel dx, dy from its box's middle (its left top corner, drawn at
+ * its middle here: nearest; the smooth sprites' middle, linear) shows the
+ * sprite's pixel w / 2 + (pa dx + pb dy) / 256, h / 2 + (pc dx + pd dy) /
+ * 256. */
+static void draw_affine_obj(const NitroGpuObj *o, const NitroGpuObj *g, const PicaRect *pic, float sx, float sy,
+                            float y0, float y1, int linear)
+{
+    float a = (float)o->pa / 256.0f, b = (float)o->pb / 256.0f, c = (float)o->pc / 256.0f, d = (float)o->pd / 256.0f;
+    float det = a * d - b * c, bw = (float)o->w * (o->affine == 2 ? 2.0f : 1.0f);
+    float bh = (float)o->h * (o->affine == 2 ? 2.0f : 1.0f);
+    /* (the box's middle, on the canvas; nearest: half a pixel on, the DS
+     * finding each pixel's from its left top corner) */
+    float half = linear ? 0.0f : 0.5f, mx = (float)o->x + bw * 0.5f + half, my = (float)o->y + bh * 0.5f + half;
+    float p[16][4], q[16][4];
+    int i, n;
+
+    if (det > -1e-6f && det < 1e-6f) {
+        return;   /* (no area) */
+    }
+    /* its pixels' corners (u, v) on the canvas: the matrix's inverse */
+    for (i = 0; i < 4; i++) {
+        float u = (i == 1 || i == 2) ? (float)o->w : 0.0f, v = i >= 2 ? (float)o->h : 0.0f;
+        float du = u - (float)o->w * 0.5f, dv = v - (float)o->h * 0.5f;
+
+        p[i][0] = mx + (d * du - b * dv) / det;
+        p[i][1] = my + (-c * du + a * dv) / det;
+        p[i][2] = u;
+        p[i][3] = v;
+    }
+    /* cut to its box, on the canvas */
+    n = poly_cut((const float(*)[4])p, 4, q, 0, (float)o->x, 1);
+    n = poly_cut((const float(*)[4])q, n, p, 0, (float)o->x + bw, -1);
+    n = poly_cut((const float(*)[4])p, n, q, 1, (float)o->y, 1);
+    n = poly_cut((const float(*)[4])q, n, p, 1, (float)o->y + bh, -1);
+    /* onto the screen, its pixels into the texture's (2 x 2 texels a
+     * pixel; its top row at v = 1) */
+    for (i = 0; i < n; i++) {
+        p[i][0] = pic->x0 + p[i][0] * sx;
+        p[i][1] = pic->y0 + p[i][1] * sy;
+        if (sConfig.flipV) {
+            p[i][1] = pic->y0 + pic->y1 - p[i][1];   /* (the picture flipped as a whole) */
+        }
+        p[i][2] = (float)((g->ax * 2) + p[i][2] * 2.0f) / (float)OBJ_TEX_W;
+        p[i][3] = 1.0f - ((float)(g->ay * 2) + p[i][3] * 2.0f) / (float)OBJ_TEX_H;
+    }
+    /* cut at the picture's edges and the lines */
+    n = poly_cut((const float(*)[4])p, n, q, 0, pic->x0, 1);
+    n = poly_cut((const float(*)[4])q, n, p, 0, pic->x1, -1);
+    n = poly_cut((const float(*)[4])p, n, q, 1, y0, 1);
+    n = poly_cut((const float(*)[4])q, n, p, 1, y1, -1);
+    poly((const float(*)[4])p, n);
+}
+
 /* Engine A's sprites the compositor draws (LayerSet.objs, objTex), in front
  * of the rest of the picture (pic: its rectangle on the screen, sx and sy
  * its pixels' size): each where the game had it in the frame the DS shows
@@ -3884,6 +3999,20 @@ static void draw_gpu_objs(const LayerSet *set, const NitroGx3dScene *scene, cons
             }
         }
         if (g == NULL) {
+            continue;
+        }
+        if (o->affine) {
+            /* (turned or scaled: the Distortion World's clouds) */
+            if (g->w == o->w && g->h == o->h) {
+                draw_affine_obj(o, g, pic, sx, sy, clipY0, clipY1, linear);
+                if (o->wrap) {
+                    /* (its lines past the DS's 256 at the top) */
+                    NitroGpuObj up = *o;
+
+                    up.y = (short)(o->y - 256);
+                    draw_affine_obj(&up, g, pic, sx, sy, clipY0, clipY1, linear);
+                }
+            }
             continue;
         }
         x0 = pic->x0 + (float)o->x * sx;
@@ -4308,14 +4437,22 @@ static int draw_slices(const Screen *scr, int eye, const LayerSet *set, const Sl
  * one's closing (its lines bandY to bandR - 1, of rows). With some behind
  * the layer in front of the 3D (ComposeLayers.gpuObjsUnder: a band's BG,
  * or the text box): those (behind, step 5, before that layer; not cut: a
- * weather's drops over the field) or the others only. */
+ * weather's drops over the field) or the others only. All of them behind
+ * the 3D (ComposeLayers.gpuObjsBehind3d: the Distortion World's clouds):
+ * only at step 1b (behind 2), over the picture behind it. */
 static void draw_gpu_objs_step(const ComposeLayers *info, const LayerSet *set, const NitroGx3dScene *scene,
                                const PicaRect *pic, float scale, int rows, int bandY, int bandR, int linear,
                                int behind)
 {
     int under = info->gpuObjsUnder;
 
-    if (behind && !under) {
+    if ((behind == 2) != (info->gpuObjsBehind3d != 0)) {
+        return;
+    }
+    if (behind == 2) {
+        under = 0;
+        behind = 0;
+    } else if (behind && !under) {
         return;
     }
     if (info->gpuObjCount >= 0 && set->objTex && set->objCount > 0) {
@@ -4422,6 +4559,15 @@ static void draw_screen(Screen *scr, int eye, const LayerSet *set, const NitroGx
         C3D_TexBind(0, &sUnderTex);
         quad_combiner(1);
         quad(pic.x0, pic.y0, pic.x1, pic.y1, 0.0f, 0, vTop, u1, vBottom, 0xFFFFFFFFu);
+    }
+    /* 1b. Engine A's sprites, all behind the 3D (ComposeLayers.
+     * gpuObjsBehind3d: the Distortion World's clouds, turning as they
+     * drift), over that picture: drawn in it, it was drawn again 7 or 8
+     * times a second as they moved, ~25 ms each on the geometry's core,
+     * the 3D's scenes giving way (a New 3DS, 2026-12-15). */
+    if (info->gpuObjsBehind3d) {
+        draw_gpu_objs_step(info, set, scene, &pic, scale, rows, 0, rows, linear, 2);
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     }
     if (scr == &sScreens[0]) {
         sSignShown = -1;   /* (the sign's BG, drawn below: step 5a) */

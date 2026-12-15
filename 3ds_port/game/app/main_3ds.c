@@ -2006,6 +2006,7 @@ static bool RenderScreen(int engine, bool aOnTop, u32 stamp)
         layers->gpuObjCount = split.gpuObjsLeftOut ? split.gpuObjCount : -1;
         layers->gpuObjsUnderSign = split.gpuObjsLeftOut && split.gpuSignLeftOut && split.gpuObjs == 2;
         layers->gpuObjsUnder = split.gpuObjsLeftOut ? split.gpuObjsUnder : 0;
+        layers->gpuObjsBehind3d = split.gpuObjsLeftOut ? split.gpuObjsBehind3d : 0;
         layers->gpuCircle = split.gpuCircleOn;
         layers->gpuCircleX = split.gpuCircleX;
         layers->gpuCircleRight = split.gpuCircleRight;

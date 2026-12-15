@@ -3227,6 +3227,40 @@ static int GpuObjsOf(const u8 *io, const u8 *oam, int lines, const u8 *vram, int
             return 0;   /* (a window hides them somewhere) */
         }
     }
+    if (mode == 3) {
+        /* (the Distortion World's clouds, turning as they drift: affine
+         * ones too, all behind the 3D, each in front of every BG behind
+         * it, drawn by the compositor over the picture behind the 3D; with
+         * the 3D alpha blended onto what's behind it, they're among what
+         * it's blended onto, as those BGs are) */
+        int nearest = 4;
+
+        if (((bldcnt >> 6) & 3) == 1 && (bldcnt & 1) && !(bldcnt & 0x1000)) {
+            return 0;
+        }
+        for (i = 0; i < 128; i++) {
+            u16 a0 = Rd16(oam, (u32)i * 8), a2 = Rd16(oam, (u32)i * 8 + 4);
+            int prio = (a2 >> 10) & 3;
+
+            if ((!(a0 & 0x100) && (a0 & 0x200)) || (a0 >> 14) == 3) {
+                continue;   /* (hidden) */
+            }
+            if ((a0 & 0x1000) || ((a0 >> 10) & 3) != 0 || prio <= prio3d) {
+                return 0;   /* (mosaic, not a normal one, or not behind the 3D) */
+            }
+            if (prio < nearest) {
+                nearest = prio;
+            }
+        }
+        for (bg = 1; bg < 4; bg++) {
+            int prio = Rd16(io, 8 + bg * 2) & 3;
+
+            if ((dispcnt & (0x100u << bg)) && prio >= prio3d && prio < nearest) {
+                return 0;   /* (a BG behind the 3D in front of one of them) */
+            }
+        }
+        return 1;
+    }
     if (mode == 2 && signBg >= 1 && signBg <= 3 && (dispcnt & (0x100u << signBg))) {
         behind = Rd16(io, 8 + signBg * 2) & 3;   /* (each sprite behind the sign) */
     }
@@ -3331,6 +3365,8 @@ static BOOL GpuObjPlace(const Engine *e, int i, Obj *obj, NitroGpuObj *out, BOOL
     }
     if (e->top) {
         y = obj->oyTall;
+    } else if (obj->affine && obj->oy < H && obj->oy + obj->boxH > 256) {
+        y = obj->oy;   /* (an affine one's double box from the screen past 256: there, and at the top: wrap) */
     } else {
         y = obj->oy + obj->boxH > 256 ? obj->oy - 256 : obj->oy;   /* (the DS's lines wrap round 256) */
     }
@@ -3347,6 +3383,15 @@ static BOOL GpuObjPlace(const Engine *e, int i, Obj *obj, NitroGpuObj *out, BOOL
     out->h = obj->h;
     out->hflip = obj->hflip;
     out->vflip = obj->vflip;
+    if (obj->affine) {
+        /* (its box, its matrix: GpuObjsOf's mode 3 alone lets these be) */
+        out->affine = obj->boxW > obj->w ? 2 : 1;
+        out->wrap = !e->top && y >= 0 && y + obj->boxH > 256;
+        out->pa = (short)obj->pa;
+        out->pb = (short)obj->pb;
+        out->pc = (short)obj->pc;
+        out->pd = (short)obj->pd;
+    }
     return TRUE;
 }
 
@@ -3368,26 +3413,29 @@ static int GpuBandObjsOut(const NitroRender2DSplit *split)
 }
 
 /* The sprites into split->gpuObj, back to front, their pixels into the
- * atlas (each picture once, a pixel apart, in shelves): FALSE if they
- * don't fit. Those off the picture too (one sliding on from beyond it
- * shows where it is in a later frame, the picture not drawn again for
- * that); none with the sprites' layer off. */
+ * atlas (each picture once, a pixel apart, in shelves, the tallest first):
+ * FALSE if they don't fit. Those off the picture too (one sliding on from
+ * beyond it shows where it is in a later frame, the picture not drawn
+ * again for that); none with the sprites' layer off. (In OAM's order, the
+ * Distortion World's clouds didn't fit by a line: two 64 x 64 on two
+ * shelves, 2026-12-15.) */
 static BOOL MakeGpuObjs(const Engine *e, u32 dispcnt, NitroRender2DSplit *split)
 {
     struct {
         u32 art;
         u16 ax, ay;
+        u8 h;
+        u8 oam;   /* (the first entry showing it) */
     } seen[NITRO_GPU_OBJ_MAX];
-    u8 prioOf[NITRO_GPU_OBJ_MAX];
+    u8 prioOf[NITRO_GPU_OBJ_MAX], artOf[NITRO_GPU_OBJ_MAX], order[NITRO_GPU_OBJ_MAX];
     int nSeen = 0, n = 0, i, j, shelfX = 0, shelfY = 0, shelfH = 0;
     u16 *atlas = split->gpuObjAtlas;
 
-    memset(atlas, 0, (size_t)NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H * sizeof(u16));
-    for (i = 0; i < 128 && (dispcnt & 0x1000); i++) {
+    for (i = 0; i < 128 && (dispcnt & 0x1000) && n < NITRO_GPU_OBJ_MAX; i++) {
         NitroGpuObj *g = &split->gpuObj[n];
         Obj obj;
         u32 art;
-        int k, tx, ty;
+        int k;
 
         if (!GpuObjPlace(e, i, &obj, g, FALSE)) {
             continue;
@@ -3397,37 +3445,58 @@ static BOOL MakeGpuObjs(const Engine *e, u32 dispcnt, NitroRender2DSplit *split)
         for (k = 0; k < nSeen && seen[k].art != art; k++) {
         }
         if (k == nSeen) {
-            if (shelfX + obj.w > NITRO_GPU_OBJ_ATLAS_W) {
-                shelfX = 0;
-                shelfY += shelfH + 1;
-                shelfH = 0;
-            }
-            if (shelfY + obj.h > NITRO_GPU_OBJ_ATLAS_H) {
-                return FALSE;
-            }
             seen[k].art = art;
-            seen[k].ax = (u16)shelfX;
-            seen[k].ay = (u16)shelfY;
-            for (ty = 0; ty < obj.h; ty++) {
-                u16 *row = atlas + (shelfY + ty) * NITRO_GPU_OBJ_ATLAS_W + shelfX;
-
-                for (tx = 0; tx < obj.w; tx++) {
-                    int alpha;
-                    u16 c = ObjPixel(e, &obj, dispcnt, tx, ty, &alpha);
-
-                    row[tx] = c ? (u16)(((c & 31) << 11) | (((c >> 5) & 31) << 6) | (((c >> 10) & 31) << 1) | 1) : 0;
-                }
-            }
-            shelfX += obj.w + 1;
-            if (obj.h > shelfH) {
-                shelfH = obj.h;
-            }
+            seen[k].h = obj.h;
+            seen[k].oam = (u8)i;
             nSeen++;
         }
-        g->ax = seen[k].ax;
-        g->ay = seen[k].ay;
+        artOf[n] = (u8)k;
         prioOf[n] = obj.prio;
         n++;
+    }
+    /* (the tallest first, as they come of one height) */
+    for (i = 0; i < nSeen; i++) {
+        for (j = i; j > 0 && seen[order[j - 1]].h < seen[i].h; j--) {
+            order[j] = order[j - 1];
+        }
+        order[j] = (u8)i;
+    }
+    memset(atlas, 0, (size_t)NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H * sizeof(u16));
+    for (j = 0; j < nSeen; j++) {
+        int k = order[j], tx, ty;
+        Obj obj;
+
+        if (!ReadObj(e, seen[k].oam, &obj)) {
+            return FALSE;
+        }
+        if (shelfX + obj.w > NITRO_GPU_OBJ_ATLAS_W) {
+            shelfX = 0;
+            shelfY += shelfH + 1;
+            shelfH = 0;
+        }
+        if (shelfY + obj.h > NITRO_GPU_OBJ_ATLAS_H) {
+            return FALSE;
+        }
+        seen[k].ax = (u16)shelfX;
+        seen[k].ay = (u16)shelfY;
+        for (ty = 0; ty < obj.h; ty++) {
+            u16 *row = atlas + (shelfY + ty) * NITRO_GPU_OBJ_ATLAS_W + shelfX;
+
+            for (tx = 0; tx < obj.w; tx++) {
+                int alpha;
+                u16 c = ObjPixel(e, &obj, dispcnt, tx, ty, &alpha);
+
+                row[tx] = c ? (u16)(((c & 31) << 11) | (((c >> 5) & 31) << 6) | (((c >> 10) & 31) << 1) | 1) : 0;
+            }
+        }
+        shelfX += obj.w + 1;
+        if (obj.h > shelfH) {
+            shelfH = obj.h;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        split->gpuObj[i].ax = seen[artOf[i]].ax;
+        split->gpuObj[i].ay = seen[artOf[i]].ay;
     }
     /* back to front: the DS's lower priorities in front, and of one
      * priority the first in OAM (an insertion sort: of one priority, the
@@ -3481,9 +3550,10 @@ static BOOL GpuObjsLeaveOut(const Engine *e, const ObjFrame *f, u32 dispcnt, Nit
         sObjKeysMade.valid = 0;   /* (made again below, if they're left out) */
     }
     /* (a weather's tried again each picture: it goes on for minutes, one
-     * that couldn't be left out a while ago may be now) */
+     * that couldn't be left out a while ago may be now; the Distortion
+     * World's clouds too) */
     if (!split->gpuObjs || split->gpuObj == NULL || split->gpuObjAtlas == NULL || !e->isA || !split->has3d ||
-        e->squeeze || (sGpuObjsRefused && split->gpuObjs != 2) ||
+        e->squeeze || (sGpuObjsRefused && split->gpuObjs < 2) ||
         !GpuObjsOf(e->io, e->oam, e->lines != NULL, e->bgVram, split->gpuObjs,
                    split->gpuSignLeftOut ? __builtin_ctz((unsigned)split->gpuSignLeftOut) : -1, e->rowsBg, &under)) {
         return FALSE;
@@ -3497,9 +3567,12 @@ static BOOL GpuObjsLeaveOut(const Engine *e, const ObjFrame *f, u32 dispcnt, Nit
         split->gpuObjCount = 0;
         return FALSE;
     }
-    if (split->gpuObjs == 2) {
-        sGpuObjsRefused = 0;   /* (a weather's left out again: their places not a change again) */
+    if (split->gpuObjs >= 2) {
+        /* (a weather's, or the Distortion World's clouds, left out again:
+         * their places not a change again) */
+        sGpuObjsRefused = 0;
     }
+    split->gpuObjsBehind3d = split->gpuObjs == 3;
     /* (any behind a band's BG the compositor draws, or behind the BGs in
      * front of the 3D: under that layer) */
     split->gpuObjsUnder = under;

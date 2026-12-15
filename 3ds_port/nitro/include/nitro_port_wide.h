@@ -95,8 +95,14 @@ void NitroPort_SetWeatherSprites(int on);
  * while a weather's sprites play: 2, the sprites drawn so in front of the
  * BGs that show (one with nothing on it doesn't count, nor the place name
  * sign the compositor draws over them), the picture not drawn again as the
- * drops fall. 0: neither. */
+ * drops fall. Or (3) in the Distortion World, whose sky's clouds turn as
+ * they drift: the sprites drawn so when all of them are behind the 3D and
+ * in front of the BGs behind it, the picture not drawn again as they
+ * move (NitroPort_SetSpritesBehind3d). 0: none of those. */
 int NitroPort_GpuSprites(void);
+/* From the game: the field's sprites may be all behind the 3D (the
+ * Distortion World's clouds), while on (NitroPort_GpuSprites 3). */
+void NitroPort_SetSpritesBehind3d(int on);
 /* (tests, the PC runner) 1: pictures, 0: the UI, -1: as the overlays say. */
 void NitroPort_WideForcePictures(int mode);
 /* Changes whenever a window is added or removed. */
