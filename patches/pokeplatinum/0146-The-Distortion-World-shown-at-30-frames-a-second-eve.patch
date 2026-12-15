@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:06:54 +0000
+Subject: [PATCH] The Distortion World shown at 30 frames a second, every scene
+
+---
+ src/overlay009/ov9_02249960.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/overlay009/ov9_02249960.c b/src/overlay009/ov9_02249960.c
+index f0016ad0..bf0a6345 100644
+--- a/src/overlay009/ov9_02249960.c
++++ b/src/overlay009/ov9_02249960.c
+@@ -54,6 +54,7 @@ extern int NitroPort_WideScreenExtra(void);
+ extern void NitroPort_Gx3dSetSceneReserve(unsigned triangles);
+ extern unsigned NitroPort_Gx3dLastSceneWanted(void);
+ extern void NitroPort_SetSpritesBehind3d(int on);
++extern void NitroPort_SetField30(int on);
+ #endif
+ #include "map_object.h"
+ #include "map_object_move.h"
+@@ -1701,6 +1702,11 @@ void DistWorld_DynamicMapFeaturesInit(FieldSystem *fieldSystem)
+     // by the remaster's compositor, the upper screen's picture not drawn
+     // again as they move.
+     NitroPort_SetSpritesBehind3d(TRUE);
++    // Shown at 30 frames a second, every scene, evenly: the floors one
++    // under another fill a scene, and at 60 (an in-between scene before
++    // each) the New 3DS showed only half of the scenes, unevenly (15-30 a
++    // second where most of the map was in view, a log of 2026-12-15).
++    NitroPort_SetField30(TRUE);
+ #endif
+     Dummy0224E984(dwSystem);
+     ov5_021F34B8(dwSystem->fieldSystem->fieldEffMan);
+@@ -1715,6 +1721,7 @@ void DistWorld_DynamicMapFeaturesFree(FieldSystem *fieldSystem)
+ 
+ #ifdef SDK_PORT_3DS
+     NitroPort_SetSpritesBehind3d(FALSE);
++    NitroPort_SetField30(FALSE);
+ #endif
+     FinishSkyPalettesUpdateTask(dwSystem);
+     FinishGiratinaShadowPropRenderer(dwSystem);
+-- 
+2.43.0
+

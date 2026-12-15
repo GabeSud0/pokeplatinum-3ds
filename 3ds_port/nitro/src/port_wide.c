@@ -258,6 +258,7 @@ static int sForcePictures = -1;
 static volatile int sFieldCells;      /* (NitroPort_SetFieldCells) */
 static volatile int sWeatherSprites;  /* (NitroPort_SetWeatherSprites) */
 static volatile int sSpritesBehind3d; /* (NitroPort_SetSpritesBehind3d) */
+static volatile int sField30;         /* (NitroPort_SetField30) */
 
 void NitroPort_SetFieldCells(int on)
 {
@@ -277,6 +278,17 @@ void NitroPort_SetSpritesBehind3d(int on)
 int NitroPort_SpritesBehind3dOn(void)
 {
     return __atomic_load_n(&sSpritesBehind3d, __ATOMIC_ACQUIRE);
+}
+
+void NitroPort_SetField30(int on)
+{
+    __atomic_store_n(&sField30, on != 0, __ATOMIC_RELEASE);
+}
+
+int NitroPort_Field30(void)
+{
+    return __atomic_load_n(&sField30, __ATOMIC_ACQUIRE) && NitroPort_OverlayLoadedNamed("overlay5")
+        && !NitroPort_OverlayLoadedNamed("battle");
 }
 
 int NitroPort_GpuSprites(void)

@@ -106,6 +106,13 @@ int NitroPort_GpuSprites(void);
  * a text box's) in front of everything. */
 void NitroPort_SetSpritesBehind3d(int on);
 int NitroPort_SpritesBehind3dOn(void);
+/* From the game: the field shown at 30 frames a second while on (the
+ * Distortion World: its floors one under another fill a scene, and the
+ * New 3DS's two cores can't make 60 of it), not 60 with the in-between
+ * scenes: every scene shown, evenly, rather than half of them unevenly.
+ * Not in a battle. */
+void NitroPort_SetField30(int on);
+int NitroPort_Field30(void);
 /* (tests, the PC runner) 1: pictures, 0: the UI, -1: as the overlays say. */
 void NitroPort_WideForcePictures(int mode);
 /* Changes whenever a window is added or removed. */

@@ -686,10 +686,17 @@ static void NoteComposed(uint32_t wokenAt,u32 wokenTick)
     if(span>__atomic_load_n(&sComposeSpan,__ATOMIC_RELAXED))
         __atomic_store_n(&sComposeSpan,span,__ATOMIC_RELAXED);
 }
+/* (the field at 30 a second, NitroPort_Field30: every other V-blank at
+ * least, at 1x too) */
+static int ComposeEvery(void)
+{
+    int every=NitroPort_SpeedComposeEvery();
+    return NitroPort_Field30() && every<2 ? 2 : every;
+}
 static bool ComposeWaits(void)
 {
-    return SpeedHalves()>2 && !__atomic_load_n(&sComposeForce,__ATOMIC_ACQUIRE) &&
-           (int32_t)(NitroPort_ComposeVBlanks()-sComposedAt)<NitroPort_SpeedComposeEvery();
+    return (SpeedHalves()>2 || NitroPort_Field30()) && !__atomic_load_n(&sComposeForce,__ATOMIC_ACQUIRE) &&
+           (int32_t)(NitroPort_ComposeVBlanks()-sComposedAt)<ComposeEvery();
 }
 /* The remaster: the newest scene is kept (drawn again whenever the
  * screen is composed again) until a newer one is out; a frame is composed
@@ -726,6 +733,8 @@ static void GpuComposeLoop(void)
         if(ComposeWaits())continue;   /* (faster than 1x, after a long one: ComposeWaits) */
         if(scene==NULL || NitroPort_Gx3dNewerScene(seen)){
             const NitroGx3dScene *next;
+            /* (no in-between frames with the field at 30: NitroPort_Field30) */
+            bool fps60=sFps60 && !NitroPort_Field30();
             if(scene && !sceneDone){
                 /* Still waiting (for its 2D, or a framebuffer): drawn now,
                  * with the 2D there is, before the newer one (not
@@ -754,12 +763,12 @@ static void GpuComposeLoop(void)
                 sceneDone=false;
                 /* 60 frames a second: its in-between scene first, a V-blank
                  * before it (while frames fit: NitroPort_ComposeWantsMid). */
-                if(sFps60)mid=NitroPort_Gx3dMidOf(scene);
+                if(fps60)mid=NitroPort_Gx3dMidOf(scene);
                 /* (none: an in-between frame for the 2D's fades alone, with
                  * the scene's 3D, if one changed: walking out of a
                  * building, the map's first scenes have none, and its band
                  * opened 30 times a second) */
-                fadesMid=sFps60 && mid==NULL;
+                fadesMid=fps60 && mid==NULL;
                 if(fadesMid)mid=scene;
                 __atomic_fetch_add(&sGpuScenes,1u,__ATOMIC_RELAXED);
                 __atomic_fetch_add(&sGpuTriangles,scene->count,__ATOMIC_RELAXED);
@@ -3084,7 +3093,7 @@ void NitroPort_OnFrame(void)
     /* (and not above 1x SPEED: the game makes more scenes itself then, the
      * in-between ones would only add work) */
     if (sRemaster) {
-        NitroPort_Gx3dSetInterpolation(sFps60 && !NitroPort_WidePictures() && SpeedHalves() <= 2);
+        NitroPort_Gx3dSetInterpolation(sFps60 && !NitroPort_WidePictures() && !NitroPort_Field30() && SpeedHalves() <= 2);
     }
     NitroPort_Gx3dFlush();        /* the geometry thread has the frame's commands */
     sFrame++;
