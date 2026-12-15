@@ -1339,6 +1339,38 @@ static void emit_normal_triangle(uint32_t normal)
     swap();
 }
 
+/* The scene's last triangles kept back (NitroPort_Gx3dSetSceneReserve):
+ * a triangle that would go into them is left out, and counted as wanted. */
+static void test_scene_reserve(void)
+{
+    static const int corners[2][3]={{-3000,3000,0},{-2000,2000,1000}};
+    int k;
+    reset_geometry();
+    NitroPort_Gx3dSetSceneReserve(NITRO_GX3D_MAX_TRIANGLES-1u);
+    for(k=0;k<2;k++){
+        NitroPort_GxDirectWrite(0x40,0);
+        vertex(corners[k][0],corners[k][0],0);
+        vertex(corners[k][1],corners[k][0],0);
+        vertex(corners[k][2],corners[k][1],0);
+        NitroPort_GxDirectWrite(0x41,0);
+    }
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==1);
+    CHECK(NitroPort_Gx3dScene()->dropped==1);
+    CHECK(NitroPort_Gx3dLastSceneWanted()==2);
+    NitroPort_Gx3dSetSceneReserve(0);
+    for(k=0;k<2;k++){
+        NitroPort_GxDirectWrite(0x40,0);
+        vertex(corners[k][0],corners[k][0],0);
+        vertex(corners[k][1],corners[k][0],0);
+        vertex(corners[k][2],corners[k][1],0);
+        NitroPort_GxDirectWrite(0x41,0);
+    }
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==2);
+    CHECK(NitroPort_Gx3dLastSceneWanted()==2);
+}
+
 /* The normals' colours kept (64 of them): a normal seen before in the
  * scene has the colour it would have alone, but not past what changes it
  * (the polygon's lights at BEGIN_VTXS, the vector matrix); a projection
@@ -2740,6 +2772,7 @@ static void run_all(void)
     test_clear_and_status();
     test_bg0_composition();
     test_cpu_fifo_writes();
+    test_scene_reserve();
     test_light_material_and_vectors();
     test_normals_kept();
     test_texture_matrix_modes();

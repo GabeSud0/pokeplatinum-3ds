@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 04:52:10 +0000
+Subject: [PATCH] The field's people never left out of a full scene; the
+ Distortion World's other floors give way first
+
+---
+ src/overlay005/fieldmap.c     | 12 ++++++++++
+ src/overlay009/ov9_02249960.c | 44 ++++++++++++++++++++++++++++++++++-
+ 2 files changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/src/overlay005/fieldmap.c b/src/overlay005/fieldmap.c
+index d5774afd..2897583f 100644
+--- a/src/overlay005/fieldmap.c
++++ b/src/overlay005/fieldmap.c
+@@ -143,6 +143,14 @@ static BOOL FieldMap_InDistortionWorld(FieldSystem *fieldSystem);
+ // 1: this frame's 3D scene will be shown; 0, faster than 1x: it won't
+ // (3ds_port/nitro/include/nitro_port_speed.h).
+ extern int NitroPort_FieldSceneWanted(void);
++extern void NitroPort_Gx3dSetSceneReserve(unsigned triangles);
++// The scene's last triangles kept for the people and the effects, drawn
++// after the maps: on the wider field a scene can want more triangles than
++// the port's scene holds (the Distortion World's floors: up to 5,400 where
++// it holds 4,096, a New 3DS log of 2026-12-14), and what's drawn last was
++// left out: the player, in every scene, while the ground was all there.
++// With this room what's left out is the last of the maps instead.
++#define PORT_FIELD_RESERVE 512
+ static void FieldMap_PortNeighbours(FieldSystem *fieldSystem);
+ static void FieldMap_PortLogUnseen(FieldSystem *fieldSystem);
+ static void FieldMap_PortKeepHiddenInSight(FieldSystem *fieldSystem, enum MapHeaderID mapHeaderID, int objEventCount, const ObjectEvent *objEventList);
+@@ -772,6 +780,8 @@ static void ov5_021D15F4(FieldSystem *fieldSystem)
+     // they keep count of, the Poké Radar's check, the tasks drawn from. Not
+     // in the Distortion World (never asked there: every scene made).
+     if (FieldMap_InDistortionWorld(fieldSystem) == TRUE || NitroPort_FieldSceneWanted()) {
++    NNS_G3dGeFlushBuffer();
++    NitroPort_Gx3dSetSceneReserve(PORT_FIELD_RESERVE);
+ #endif
+     LandDataManager_RenderLoadedMaps(fieldSystem->landDataMan, fieldSystem->areaModelAttrs);
+ 
+@@ -781,6 +791,8 @@ static void ov5_021D15F4(FieldSystem *fieldSystem)
+ 
+     MapPropManager_Render2(fieldSystem->mapPropManager, fieldSystem->areaDataManager);
+ #ifdef SDK_PORT_3DS
++    NNS_G3dGeFlushBuffer();
++    NitroPort_Gx3dSetSceneReserve(0);
+     }
+ #endif
+ 
+diff --git a/src/overlay009/ov9_02249960.c b/src/overlay009/ov9_02249960.c
+index 22a2a0f8..ae625d89 100644
+--- a/src/overlay009/ov9_02249960.c
++++ b/src/overlay009/ov9_02249960.c
+@@ -51,6 +51,8 @@
+ #include "map_matrix.h"
+ #ifdef SDK_PORT_3DS
+ extern int NitroPort_WideScreenExtra(void);
++extern void NitroPort_Gx3dSetSceneReserve(unsigned triangles);
++extern unsigned NitroPort_Gx3dLastSceneWanted(void);
+ #endif
+ #include "map_object.h"
+ #include "map_object_move.h"
+@@ -4775,9 +4777,21 @@ static void RenderInactiveFloor(DistWorldSystem *system)
+ // - the floor below the next one (the next the game's own), as the game
+ //   draws that one: the ground alone, no props (a light copy from afar).
+ // Where each floor's maps go: its matrix and offsets, found once a visit.
++// They give way to the game's own: drawn with more of the scene kept back
++// (the further floor, more), so that a scene too full loses them first,
++// the furthest first. The floor two below costs most for least (the
++// player's going up the waterfall to B5F: the game lets go of B6F and
++// that's drawn here too, and the scene wanted 5,400 triangles, 1,300 left
++// out, 20-36 ms of the New 3DS's geometry a scene, a log of 2026-12-14):
++// once a scene is fuller than PORT_DW_BUSY it's left out until the player
++// goes to another floor (not back and forth as the scenes change).
+ #define PORT_DW_FLOORS_ABOVE 1
+ #define PORT_DW_FLOORS_BELOW 2
+ #define PORT_DW_FLOOR_MAPS 4
++#define PORT_DW_FIELD_RESERVE 512  // (fieldmap.c's PORT_FIELD_RESERVE)
++#define PORT_DW_RESERVE 1024       // the player's floor, and the one above
++#define PORT_DW_RESERVE_STEP 512   // and more for each floor further down
++#define PORT_DW_BUSY 3200
+ 
+ typedef struct PortDistWorldFloor {
+     int mapHeaderID;    // (0: none)
+@@ -4840,6 +4854,7 @@ static void Port_RenderOtherFloors(DistWorldSystem *system)
+     FieldSystem *fieldSystem = system->fieldSystem;
+     DistWorldInactiveFloor *inactiveFloor = &system->inactiveFloor;
+     int floors[PORT_DW_FLOORS_ABOVE + PORT_DW_FLOORS_BELOW + 1], modes[PORT_DW_FLOORS_ABOVE + PORT_DW_FLOORS_BELOW + 1], numFloors = 0;
++    int reserves[PORT_DW_FLOORS_ABOVE + PORT_DW_FLOORS_BELOW + 1];
+     int mapHeaderID = DistWorldSystem_GetMapHeaderID(system);
+     const DistWorldMapConnections *connections;
+ 
+@@ -4850,29 +4865,51 @@ static void Port_RenderOtherFloors(DistWorldSystem *system)
+     }
+ 
+     modes[numFloors] = PORT_DW_DRAW;
++    reserves[numFloors] = PORT_DW_RESERVE;
+     floors[numFloors++] = mapHeaderID;
+ 
+     connections = GetConnectionsForMap(mapHeaderID);
+ 
+     for (int i = 0; i < PORT_DW_FLOORS_ABOVE && connections != NULL && connections->prevID != MAP_HEADER_INVALID; i++) {
+         modes[numFloors] = PORT_DW_FADE;
++        reserves[numFloors] = PORT_DW_RESERVE;
+         floors[numFloors++] = connections->prevID;
+         connections = GetConnectionsForMap(connections->prevID);
+     }
+ 
+     connections = GetConnectionsForMap(mapHeaderID);
+ 
+-    for (int i = 0; i < PORT_DW_FLOORS_BELOW && connections != NULL && connections->nextID != MAP_HEADER_INVALID; i++) {
++    static BOOL busy = FALSE;
++    static int busyFloor = 0;
++
++    if (busyFloor != mapHeaderID) {
++        busy = FALSE;
++        busyFloor = mapHeaderID;
++    }
++
++    if (NitroPort_Gx3dLastSceneWanted() > PORT_DW_BUSY) {
++        busy = TRUE;
++    }
++
++    for (int i = 0; i < PORT_DW_FLOORS_BELOW && connections != NULL && connections->nextID != MAP_HEADER_INVALID && !(busy && i > 0); i++) {
+         modes[numFloors] = PORT_DW_DRAW_BARE;
++        reserves[numFloors] = PORT_DW_RESERVE + PORT_DW_RESERVE_STEP * (i + 1);
+         floors[numFloors++] = connections->nextID;
+         connections = GetConnectionsForMap(connections->nextID);
+     }
+ 
+     BOOL inactiveDrawn = inactiveFloor->valid && inactiveFloor->ready && inactiveFloor->landDataMan != NULL && inactiveFloor->mapMatrix != NULL;
++    int reserve = PORT_DW_FIELD_RESERVE;
+ 
+     for (int i = 0; i < numFloors; i++) {
+         const PortDistWorldFloor *floor = Port_FloorOf(system, floors[i]);
+ 
++        if (reserve != reserves[i]) {
++            NNS_G3dGeFlushBuffer();
++            NitroPort_Gx3dSetSceneReserve(reserves[i]);
++            reserve = reserves[i];
++        }
++
+         for (int k = 0; floor != NULL && k < floor->count; k++) {
+             BOOL drawnByGame = LandDataManager_PortDrawsLandData(fieldSystem->landDataMan, floor->landDataID[k])
+                 || (inactiveDrawn && LandDataManager_PortDrawsLandData(inactiveFloor->landDataMan, floor->landDataID[k]));
+@@ -4880,6 +4917,11 @@ static void Port_RenderOtherFloors(DistWorldSystem *system)
+             LandDataManager_PortDrawDistWorldMap(fieldSystem->areaDataManager, fieldSystem->areaModelAttrs, floor->landDataID[k], &floor->position[k], drawnByGame ? PORT_DW_GAME_DRAWS : modes[i]);
+         }
+     }
++
++    if (reserve != PORT_DW_FIELD_RESERVE) {
++        NNS_G3dGeFlushBuffer();
++        NitroPort_Gx3dSetSceneReserve(PORT_DW_FIELD_RESERVE);
++    }
+ }
+ 
+ static void Port_FreeOtherFloors(void)
+-- 
+2.43.0
+

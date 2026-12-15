@@ -433,6 +433,16 @@ void NitroPort_Gx3dSetWideView(int screenWidth);
  * screen). 192 (the DS's height) turns that off. */
 void NitroPort_Gx3dSetView(int screenWidth, int screenHeight);
 
+/* Until set back to 0, the scene's last `triangles` triangles are kept for
+ * what's drawn after: a triangle that would go into them is left out, as
+ * one past the end is. The field keeps room for its people and effects
+ * this way while it draws its maps, so that a scene too full loses some
+ * of the far ground, never the player. In the command stream's order
+ * (flush NitroSystem's own buffer first). */
+void NitroPort_Gx3dSetSceneReserve(unsigned triangles);
+/* The last finished scene's triangles, with those it left out. */
+unsigned NitroPort_Gx3dLastSceneWanted(void);
+
 /* GXSTAT's bit 15 is write-one-to-clear on the DS, and resetting it
  * also clears the single-entry projection stack pointer. */
 void NitroPort_Gx3dClearStackError(void);

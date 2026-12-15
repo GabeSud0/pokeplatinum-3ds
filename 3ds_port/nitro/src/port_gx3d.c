@@ -49,6 +49,7 @@ typedef struct GeoState {
     int clipDirty;
     int32_t wideNum, wideDen;   /* the view's width scale (NitroPort_Gx3dSetWideView) */
     int32_t tallNum, tallDen;   /* and its height's (NitroPort_Gx3dSetView) */
+    uint32_t reserve;   /* the scene's last triangles kept for what's drawn later (NitroPort_Gx3dSetSceneReserve) */
     Matrix pjStack, texStack;
     Matrix posStack[31], vecStack[31];
     int mode, pvLevel, pjLevel, texLevel, stackError;
@@ -920,7 +921,7 @@ static void end_polygon(unsigned newVertices)
         if(a==31u)sDiag.alphaOpaque++;
         else if(a==0u)sDiag.alphaWire++;
         else sDiag.alphaTranslucent++;
-        if(scene->count>=NITRO_GX3D_MAX_TRIANGLES){scene->dropped++;continue;}
+        if(scene->count>=NITRO_GX3D_MAX_TRIANGLES-s.reserve){scene->dropped++;continue;}
         scene->triangles[scene->count++]=sStaged[i];
         sLastTriAdded++;
     }
@@ -2294,6 +2295,9 @@ static void test_command(GeoState *g,unsigned op,const uint32_t *p)
 #define OP_WIDE_VIEW 0xF2u   /* one parameter: the screen width (NitroPort_Gx3dSetWideView) */
 /* The next SWAP_BUFFERS's time, DISP3DCNT and 3D registers (swap_noted) */
 #define OP_SCENE_REGS 0xF3u
+/* Triangles kept back from here on (NitroPort_Gx3dSetSceneReserve) */
+#define OP_SCENE_RESERVE 0xF4u
+static unsigned sLastSceneWanted;   /* (the last scene's triangles, those left out too) */
 #define SCENE_REGS_WORDS (2u+NITRO_GX3D_REGS_SIZE/4u+4u+1u)
 
 /* The whole engine (s): one command and its parameters. */
@@ -2399,6 +2403,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
         /* Which SWAP_BUFFERS it is (with the geometry thread, counting
          * them as the game's thread does: NitroPort_Gx3dEarlierSceneUnread). */
         NitroPort_MailboxTag(&sMailbox,sSwapsDone+1u);
+        __atomic_store_n(&sLastSceneWanted,scene->count+scene->dropped,__ATOMIC_RELAXED);
         interp_mid(scene);   /* (published with it) */
         memcpy(sLastBgOfs,scene->bg_ofs,sizeof(sLastBgOfs));
         sLastStamp=scene->stamp;
@@ -2432,6 +2437,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case 0x70:case 0x71:case 0x72:test_command(&s,op,p);break;
     case OP_CLEAR_STACK_ERROR:s.stackError=0;s.pjLevel=0;break;
     case OP_WIDE_VIEW:set_wide_view(&s,(int)(p[0]&0xFFFFu),(int)(p[0]>>16));break;
+    case OP_SCENE_RESERVE:s.reserve=p[0];break;
     case OP_SCENE_REGS:
         sPendingStamp=p[0];
         sPendingDisp3d=p[1];
@@ -3335,6 +3341,17 @@ static void run(unsigned op,const uint32_t *p)
 {
     if(sThreaded)produce(op,p);
     else execute(op,p);
+}
+unsigned NitroPort_Gx3dLastSceneWanted(void)
+{
+    return __atomic_load_n(&sLastSceneWanted,__ATOMIC_RELAXED);
+}
+void NitroPort_Gx3dSetSceneReserve(unsigned triangles)
+{
+    uint32_t p=triangles<NITRO_GX3D_MAX_TRIANGLES?triangles:NITRO_GX3D_MAX_TRIANGLES-1u;
+    initialize();
+    if(sThreaded)enqueue(OP_SCENE_RESERVE,&p,1,0);
+    else s.reserve=p;
 }
 void NitroPort_Gx3dClearStackError(void)
 {
