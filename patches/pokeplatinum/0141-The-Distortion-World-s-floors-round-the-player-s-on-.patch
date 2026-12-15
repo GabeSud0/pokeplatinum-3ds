@@ -1,0 +1,482 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 03:56:02 +0000
+Subject: [PATCH] The Distortion World's floors round the player's on the wider
+ field (SDK_PORT_3DS)
+
+Asked for on 2026-12-14 (a video in Azahar after issue 221): the game
+keeps two Distortion World floors in memory, the player's and the next one
+down. Going down a floor (down the waterfall), the floor above was let go
+in one frame while the camera still showed it, and the floor two below
+came into the picture in one frame as the player reached the one above
+it. The DS's view hid both; the wider one shows them.
+
+Now the floors round the player's are drawn from their maps read apart
+(a NARC of their own, at most one map a frame, read ahead while the game
+still draws them), each map only when its box is in the view and never
+when the game draws it itself:
+- the player's floor while the game reads it, with its props;
+- the floor just left above: it fades out over 2/3 of a second from when
+  it was last drawn (its props the first half), so it leaves the picture
+  as the camera moves on. Not drawn otherwise, as the game has it: from
+  below it's its underside right in front of the camera;
+- the floor below the next one, as the game draws the next: the ground
+  alone, no props (a light copy from afar).
+Let go as the Distortion World ends. On the PC by the waterfall, 3%
+more vertices a scene; elsewhere the same.
+---
+ include/overlay005/land_data.h |  11 ++
+ src/overlay005/land_data.c     | 239 +++++++++++++++++++++++++++++++++
+ src/overlay009/ov9_02249960.c  | 145 ++++++++++++++++++++
+ 3 files changed, 395 insertions(+)
+
+diff --git a/include/overlay005/land_data.h b/include/overlay005/land_data.h
+index ac53e60b..463b1620 100644
+--- a/include/overlay005/land_data.h
++++ b/include/overlay005/land_data.h
+@@ -37,6 +37,17 @@ BOOL LandDataManager_GetRelativeLoadedMapsQuadrantOfTile(const LandDataManager *
+ const BDHC *LandDataManager_GetLoadedMapBDHC(const LandDataManager *landDataMan, const u8 loadedMapIndex);
+ #ifdef SDK_PORT_3DS
+ const BDHC *LandDataManager_PortBesideBDHC(const LandDataManager *landDataMan, int mapMatrixIndex);
++// (the 3DS port) The Distortion World's floors round the player's, for the
++// wider view (DistWorld_PortRenderOtherFloors).
++void LandDataManager_PortDistWorldNewFrame(void);
++BOOL LandDataManager_PortDrawsLandData(const LandDataManager *landDataMan, int landDataID);
++#define PORT_DW_GAME_DRAWS 0
++#define PORT_DW_DRAW 1
++#define PORT_DW_FADE 2
++#define PORT_DW_DRAW_BARE 3
++BOOL LandDataManager_PortDrawDistWorldMap(const AreaDataManager *areaDataMan, ModelAttributes *const modelAttrs, int landDataID, const VecFx32 *position, int mode);
++void LandDataManager_PortFreeDistWorldMaps(void);
++void LandDataManager_PortMapRenderingPosition(int mapMatrixIndex, const MapMatrix *mapMatrix, VecFx32 *position);
+ #endif
+ u16 const *LandDataManager_GetLoadedMapTerrainAttributes(const LandDataManager *landDataMan, const u8 loadedMapIndex);
+ void LandDataManager_SetMapLoadedCallback(LandDataManager *landDataMan, MapLoadedCallback mapLoadedCb, void *cbUserData);
+diff --git a/src/overlay005/land_data.c b/src/overlay005/land_data.c
+index 8ac8306f..19b0b7b5 100644
+--- a/src/overlay005/land_data.c
++++ b/src/overlay005/land_data.c
+@@ -8880,3 +8880,242 @@ void LandDataManager_DistortionWorldUpdateTrackedTargetValues(LandDataManager *l
+ {
+     LandDataManager_UpdateTrackedTargetValues(trackedTargetTileX, trackedTargetTileZ, landDataMan->offsetTileX, landDataMan->offsetTileZ, landDataMan);
+ }
++
++#ifdef SDK_PORT_3DS
++// The Distortion World's other floors, for the wider view. The game keeps
++// two floors in memory: the player's and the one below (the next). Going
++// down a floor, the one above was let go at once, and its maps left the
++// picture in one frame while the camera still saw them; going up, the
++// floor above the new one isn't loaded at all. The DS's view hid both; the
++// wider one shows them (a video of 2026-12-14). Here the maps of the floors
++// round the player's (DistWorld_PortRenderOtherFloors in overlay009) are
++// read with a NARC of their own and drawn, no collision (a floor nobody
++// walks on), each map only when its box is in the view. A map the game is drawing itself isn't
++// drawn twice. Kept for 16 maps (the one drawn longest ago let go), let go
++// as the Distortion World ends; at most one read a frame. The maps the game
++// draws itself are read too, ahead (draw FALSE): the floor the player leaves
++// is drawn from here the frame the game lets it go.
++#define PORT_DW_SLOTS 16
++
++#define PORT_DW_FADE_FRAMES 40   // (a floor the game lets go fades out over these)
++#define PORT_DW_MATERIALS 64
++
++typedef struct PortDistWorldMap {
++    int landDataID;     // (0: none)
++    BOOL failed;
++    u32 used;
++    u32 gameDrew;       // (the frame it was last drawn in, by the game or here, not fading; 0: not since it's read)
++    int alpha;          // (its materials' alpha now, of 31)
++    u8 *file;
++    NNSG3dRenderObj renderObj;
++    MapPropManager *props;
++    u8 materialAlpha[PORT_DW_MATERIALS]; // (its materials' own alpha)
++} PortDistWorldMap;
++
++static PortDistWorldMap sPortDwMaps[PORT_DW_SLOTS];
++static NARC *sPortDwNARC;
++static u32 sPortDwFrame, sPortDwReadFrame;
++
++void LandDataManager_PortDistWorldNewFrame(void)
++{
++    sPortDwFrame++;
++}
++
++BOOL LandDataManager_PortDrawsLandData(const LandDataManager *landDataMan, int landDataID)
++{
++    if (landDataMan == NULL || landDataMan->mapMatrix == NULL) {
++        return FALSE;
++    }
++
++    for (int i = 0; i < QUADRANT_COUNT; i++) {
++        const LoadedMap *loadedMap = landDataMan->loadedMaps[i];
++
++        if (loadedMap != NULL && loadedMap->valid == TRUE && loadedMap->mapMatrixIndex != INVALID_MAP_MATRIX_INDEX
++            && MapMatrix_GetLandDataIDByIndex(loadedMap->mapMatrixIndex, landDataMan->mapMatrix) == landDataID) {
++            return TRUE;
++        }
++    }
++
++    return FALSE;
++}
++
++static PortDistWorldMap *Port_DistWorldMapOf(const AreaDataManager *areaDataMan, int landDataID)
++{
++    extern void NitroPort_Log(const char *fmt, ...);
++    PortDistWorldMap *map = NULL;
++
++    for (int i = 0; i < PORT_DW_SLOTS; i++) {
++        if (sPortDwMaps[i].landDataID == landDataID && (sPortDwMaps[i].file != NULL || sPortDwMaps[i].failed)) {
++            return sPortDwMaps[i].failed ? NULL : &sPortDwMaps[i];
++        }
++    }
++
++    if (sPortDwReadFrame == sPortDwFrame) {
++        return NULL;   // (one read a frame: this one the next)
++    }
++
++    for (int i = 0; i < PORT_DW_SLOTS; i++) {
++        PortDistWorldMap *m = &sPortDwMaps[i];
++
++        if (m->file == NULL && !m->failed) {
++            map = m;
++            break;
++        }
++
++        if (map == NULL || (int)(m->used - map->used) < 0) {
++            map = m;
++        }
++    }
++
++    sPortDwReadFrame = sPortDwFrame;
++    free(map->file);
++    free(map->props);
++    memset(map, 0, sizeof(*map));
++    map->landDataID = landDataID;
++    map->used = sPortDwFrame;
++    map->failed = TRUE;   // (till it's read)
++
++    if (sPortDwNARC == NULL) {
++        sPortDwNARC = NARC_ctor(NARC_INDEX_FIELDDATA__LAND_DATA__LAND_DATA, HEAP_ID_FIELD1);
++    }
++
++    if (sPortDwNARC == NULL) {
++        return NULL;
++    }
++
++    extern u64 NitroPort_Cycles(void);
++    u64 readStart = NitroPort_Cycles();
++    int header[4];
++
++    NARC_ReadFromMember(sPortDwNARC, landDataID, 0, sizeof(header), header);
++
++    int attributesSize = header[0], propsSize = header[1], modelSize = header[2];
++
++    if (modelSize <= 0 || propsSize < 0 || attributesSize < 0 || (map->file = malloc(modelSize)) == NULL) {
++        return NULL;
++    }
++
++    NARC_ReadFromMember(sPortDwNARC, landDataID, sizeof(header) + attributesSize + propsSize, modelSize, map->file);
++
++    NNSG3dResFileHeader *fileHeader = (NNSG3dResFileHeader *)map->file;
++    NNSG3dResMdlSet *mdlSet = NNS_G3dGetMdlSet(fileHeader);
++    NNSG3dResTex *mapTexture = AreaDataManager_GetMapTexture(areaDataMan);
++
++    if (mdlSet == NULL || mdlSet->dict.numEntry != 1 || mapTexture == NULL || Easy3D_IsTextureUploadedToVRAM(mapTexture) != TRUE
++        || !Easy3D_BindTextureToResource(fileHeader, mapTexture)) {
++        free(map->file);
++        map->file = NULL;
++        return NULL;
++    }
++
++    NNSG3dResMdl *model = NNS_G3dGetMdlByIdx(mdlSet, 0);
++
++    NNS_G3dRenderObjInit(&map->renderObj, model);
++
++    if (AreaDataManager_IsOutdoorsLighting(areaDataMan) == TRUE) {
++        AreaLight_UseGlobalModelAttributes(model);
++    }
++
++    for (int i = 0; i < (int)model->info.numMat && i < PORT_DW_MATERIALS; i++) {
++        map->materialAlpha[i] = (u8)NNS_G3dMdlGetMdlAlpha(model, i);
++    }
++
++    // (its props, without their animations, as the game's are drawn)
++    void *propFiles = propsSize > 0 ? malloc(propsSize) : NULL;
++
++    if (propFiles != NULL && (map->props = malloc(sizeof(MapPropManager))) != NULL) {
++        NARC_ReadFromMember(sPortDwNARC, landDataID, sizeof(header) + attributesSize, propsSize, propFiles);
++        MapPropManager_PortLoadStill(propFiles, propsSize, (AreaDataManager *)areaDataMan, map->props);
++    }
++
++    free(propFiles);
++
++    map->alpha = 31;
++    map->failed = FALSE;
++
++    int readTenths = (int)((NitroPort_Cycles() - readStart) * 10 / 33514);
++    NitroPort_Log("[field] a Distortion World map of another floor (land data %d) read for the wider view: %d KB, %d.%d ms",
++                  landDataID, (modelSize + 1023) / 1024, readTenths / 10, readTenths % 10);
++    return map;
++}
++
++// mode: PORT_DW_GAME_DRAWS (the game draws it: read ahead, not drawn),
++// PORT_DW_DRAW (drawn, with its props), PORT_DW_DRAW_BARE (drawn, without
++// its props, as the game draws the floor below), PORT_DW_FADE (drawn while
++// it fades out after it was last drawn: not drawn if it wasn't lately).
++BOOL LandDataManager_PortDrawDistWorldMap(const AreaDataManager *areaDataMan, ModelAttributes *const modelAttrs, int landDataID, const VecFx32 *position, int mode)
++{
++    VecFx32 scale = { FX32_ONE, FX32_ONE, FX32_ONE };
++    MtxFx33 rotationMatrix = { FX32_ONE, 0, 0, 0, FX32_ONE, 0, 0, 0, FX32_ONE };
++    PortDistWorldMap *map = Port_DistWorldMapOf(areaDataMan, landDataID);
++
++    if (map == NULL) {
++        return FALSE;
++    }
++
++    map->used = sPortDwFrame;
++
++    if (mode != PORT_DW_FADE) {
++        map->gameDrew = sPortDwFrame;
++    }
++
++    if (mode == PORT_DW_GAME_DRAWS) {
++        return TRUE;
++    }
++
++    int alpha = 31;
++
++    if (mode == PORT_DW_FADE) {
++        u32 since = sPortDwFrame - map->gameDrew;
++
++        if (map->gameDrew == 0 || since >= PORT_DW_FADE_FRAMES) {
++            return TRUE;
++        }
++
++        alpha = 31 - (int)(since * 31 / PORT_DW_FADE_FRAMES);
++    }
++
++    NNSG3dResMdl *model = map->renderObj.resMdl;
++
++    if (alpha != map->alpha) {
++        map->alpha = alpha;
++
++        for (int i = 0; i < (int)model->info.numMat && i < PORT_DW_MATERIALS; i++) {
++            NNS_G3dMdlSetMdlAlpha(model, i, map->materialAlpha[i] * alpha / 31);
++        }
++    }
++
++    if (GFXBoxTest_IsModelInView(model, position, &rotationMatrix, &scale)) {
++        Easy3D_DrawRenderObj(&map->renderObj, position, &rotationMatrix, &scale);
++    }
++
++    // (its props: the area's models, shared with the floors the game draws,
++    // so not faded: drawn the first half of the fade)
++    if (map->props != NULL && mode != PORT_DW_DRAW_BARE && alpha >= 16) {
++        MapPropManager_Render(position, areaDataMan, AreaDataManager_IsOutdoorsLighting(areaDataMan), modelAttrs, map->props);
++    }
++
++    return TRUE;
++}
++
++void LandDataManager_PortFreeDistWorldMaps(void)
++{
++    for (int i = 0; i < PORT_DW_SLOTS; i++) {
++        free(sPortDwMaps[i].file);
++        free(sPortDwMaps[i].props);
++        memset(&sPortDwMaps[i], 0, sizeof(sPortDwMaps[i]));
++    }
++
++    if (sPortDwNARC != NULL) {
++        NARC_dtor(sPortDwNARC);
++        sPortDwNARC = NULL;
++    }
++}
++
++// Where the map at mapMatrixIndex of mapMatrix is drawn (before the floor's
++// offset), as the game draws its loaded maps.
++void LandDataManager_PortMapRenderingPosition(int mapMatrixIndex, const MapMatrix *mapMatrix, VecFx32 *position)
++{
++    LandDataManager_CalculateRenderingPosition(mapMatrixIndex, MapMatrix_GetWidth(mapMatrix), mapMatrix, position);
++}
++#endif
+diff --git a/src/overlay009/ov9_02249960.c b/src/overlay009/ov9_02249960.c
+index 3cc9b756..22a2a0f8 100644
+--- a/src/overlay009/ov9_02249960.c
++++ b/src/overlay009/ov9_02249960.c
+@@ -49,6 +49,9 @@
+ #include "location.h"
+ #include "map_header_data.h"
+ #include "map_matrix.h"
++#ifdef SDK_PORT_3DS
++extern int NitroPort_WideScreenExtra(void);
++#endif
+ #include "map_object.h"
+ #include "map_object_move.h"
+ #include "map_tile_behavior.h"
+@@ -1636,6 +1639,10 @@ static const VecFx32 sPropInitialPosOffsetByKind[PROP_KIND_COUNT];
+ static const VecFx32 sPropScaleByKind[PROP_KIND_COUNT];
+ static const OverworldAnimManagerFuncs *const sPropAnimFuncsByKind[PROP_KIND_COUNT];
+ static const DistWorldMapConnections sDistWorldMapConnectionList[DISTORTION_WORLD_MAP_COUNT];
++#ifdef SDK_PORT_3DS
++static void Port_RenderOtherFloors(DistWorldSystem *system);
++static void Port_FreeOtherFloors(void);
++#endif
+ static const DistWorldMovingPlatformMapTemplates sMovingPlatformsMapTemplates[MOVING_PLATFORM_MAP_COUNT];
+ static const DistWorldElevatorPlatformPath sElevatorPlatformPaths[ELEVATOR_PLATFORM_PATH_COUNT];
+ static const DistWorldEventCmdHandler *sEventCmdHandlers[EVENT_CMD_KIND_COUNT];
+@@ -1719,6 +1726,9 @@ void DistWorld_DynamicMapFeaturesFree(FieldSystem *fieldSystem)
+     Dummy02249F98(dwSystem);
+     Dummy02249F84(dwSystem);
+     FreeMapElements(dwSystem);
++#ifdef SDK_PORT_3DS
++    Port_FreeOtherFloors();
++#endif
+     CloseArchives(dwSystem);
+ 
+     Heap_Free(dwSystem);
+@@ -4742,7 +4752,142 @@ static void RenderInactiveFloor(DistWorldSystem *system)
+     if (inactiveFloor->ready) {
+         LandDataManager_DistortionWorldRenderInactiveFloor(inactiveFloor->landDataMan, system->fieldSystem->areaModelAttrs);
+     }
++
++#ifdef SDK_PORT_3DS
++    Port_RenderOtherFloors(system);
++#endif
++}
++
++#ifdef SDK_PORT_3DS
++// (the 3DS port) The floors round the player's, for the wider view. The game
++// keeps the player's floor and the next one down. Going down a floor, the
++// one above was let go in a frame while the camera still showed it; a floor
++// two below came into the picture in a frame as the player got to the one
++// above it; and while the game reads a floor its maps weren't drawn (a video
++// of 2026-12-14). Here, from the floors' maps read apart
++// (LandDataManager_PortDrawDistWorldMap: each map only when in the view; no
++// collision, no animations), each map unless the game draws it itself:
++// - the player's floor, while the game reads it, with its props;
++// - the floor above, the one just left: it fades out over 2/3 of a second
++//   from when it was last drawn (its props for the first half). Not drawn
++//   otherwise, as the game has it: from below it's its underside right in
++//   front of the camera;
++// - the floor below the next one (the next the game's own), as the game
++//   draws that one: the ground alone, no props (a light copy from afar).
++// Where each floor's maps go: its matrix and offsets, found once a visit.
++#define PORT_DW_FLOORS_ABOVE 1
++#define PORT_DW_FLOORS_BELOW 2
++#define PORT_DW_FLOOR_MAPS 4
++
++typedef struct PortDistWorldFloor {
++    int mapHeaderID;    // (0: none)
++    int count;
++    int landDataID[PORT_DW_FLOOR_MAPS];
++    VecFx32 position[PORT_DW_FLOOR_MAPS];
++} PortDistWorldFloor;
++
++static PortDistWorldFloor sPortDwFloors[DISTORTION_WORLD_MAP_COUNT];
++
++static const PortDistWorldFloor *Port_FloorOf(DistWorldSystem *system, int mapHeaderID)
++{
++    PortDistWorldFloor *floor = NULL;
++
++    for (int i = 0; i < DISTORTION_WORLD_MAP_COUNT; i++) {
++        if (sPortDwFloors[i].mapHeaderID == mapHeaderID) {
++            return &sPortDwFloors[i];
++        }
++
++        if (floor == NULL && sPortDwFloors[i].mapHeaderID == 0) {
++            floor = &sPortDwFloors[i];
++        }
++    }
++
++    if (floor == NULL) {
++        return NULL;
++    }
++
++    int offsetTileX, offsetAltitude, offsetTileZ;
++    MapMatrix *mapMatrix = MapMatrix_NewWithHeapID(HEAP_ID_FIELD1);
++
++    MapMatrix_Load(mapHeaderID, mapMatrix);
++    FindMapOffsets(system, mapHeaderID, &offsetTileX, &offsetAltitude, &offsetTileZ);
++
++    floor->mapHeaderID = mapHeaderID;
++    floor->count = 0;
++
++    for (int i = 0; i < MapMatrix_GetWidth(mapMatrix) * MapMatrix_GetHeight(mapMatrix) && floor->count < PORT_DW_FLOOR_MAPS; i++) {
++        int landDataID = MapMatrix_GetLandDataIDByIndex(i, mapMatrix);
++
++        if (landDataID == INVALID_LAND_DATA_ID) {
++            continue;
++        }
++
++        VecFx32 *position = &floor->position[floor->count];
++
++        LandDataManager_PortMapRenderingPosition(i, mapMatrix, position);
++        position->x += offsetTileX * MAP_OBJECT_TILE_SIZE;
++        position->y += offsetAltitude * MAP_OBJECT_TILE_SIZE;
++        position->z += offsetTileZ * MAP_OBJECT_TILE_SIZE;
++        floor->landDataID[floor->count++] = landDataID;
++    }
++
++    MapMatrix_Free(mapMatrix);
++    return floor;
++}
++
++static void Port_RenderOtherFloors(DistWorldSystem *system)
++{
++    FieldSystem *fieldSystem = system->fieldSystem;
++    DistWorldInactiveFloor *inactiveFloor = &system->inactiveFloor;
++    int floors[PORT_DW_FLOORS_ABOVE + PORT_DW_FLOORS_BELOW + 1], modes[PORT_DW_FLOORS_ABOVE + PORT_DW_FLOORS_BELOW + 1], numFloors = 0;
++    int mapHeaderID = DistWorldSystem_GetMapHeaderID(system);
++    const DistWorldMapConnections *connections;
++
++    LandDataManager_PortDistWorldNewFrame();
++
++    if (NitroPort_WideScreenExtra() == 0) {
++        return;
++    }
++
++    modes[numFloors] = PORT_DW_DRAW;
++    floors[numFloors++] = mapHeaderID;
++
++    connections = GetConnectionsForMap(mapHeaderID);
++
++    for (int i = 0; i < PORT_DW_FLOORS_ABOVE && connections != NULL && connections->prevID != MAP_HEADER_INVALID; i++) {
++        modes[numFloors] = PORT_DW_FADE;
++        floors[numFloors++] = connections->prevID;
++        connections = GetConnectionsForMap(connections->prevID);
++    }
++
++    connections = GetConnectionsForMap(mapHeaderID);
++
++    for (int i = 0; i < PORT_DW_FLOORS_BELOW && connections != NULL && connections->nextID != MAP_HEADER_INVALID; i++) {
++        modes[numFloors] = PORT_DW_DRAW_BARE;
++        floors[numFloors++] = connections->nextID;
++        connections = GetConnectionsForMap(connections->nextID);
++    }
++
++    BOOL inactiveDrawn = inactiveFloor->valid && inactiveFloor->ready && inactiveFloor->landDataMan != NULL && inactiveFloor->mapMatrix != NULL;
++
++    for (int i = 0; i < numFloors; i++) {
++        const PortDistWorldFloor *floor = Port_FloorOf(system, floors[i]);
++
++        for (int k = 0; floor != NULL && k < floor->count; k++) {
++            BOOL drawnByGame = LandDataManager_PortDrawsLandData(fieldSystem->landDataMan, floor->landDataID[k])
++                || (inactiveDrawn && LandDataManager_PortDrawsLandData(inactiveFloor->landDataMan, floor->landDataID[k]));
++
++            LandDataManager_PortDrawDistWorldMap(fieldSystem->areaDataManager, fieldSystem->areaModelAttrs, floor->landDataID[k], &floor->position[k], drawnByGame ? PORT_DW_GAME_DRAWS : modes[i]);
++        }
++    }
++}
++
++static void Port_FreeOtherFloors(void)
++{
++    memset(sPortDwFloors, 0, sizeof(sPortDwFloors));
++    LandDataManager_PortFreeDistWorldMaps();
+ }
++#endif
+ 
+ void DistWorld_RenderInactiveFloor(FieldSystem *fieldSystem)
+ {
+-- 
+2.43.0
+
