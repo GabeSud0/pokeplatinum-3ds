@@ -1371,6 +1371,56 @@ static void test_scene_reserve(void)
     CHECK(NitroPort_Gx3dLastSceneWanted()==2);
 }
 
+/* A group drawn whole or not at all (NitroPort_Gx3dSceneGroup): with room
+ * for one triangle of its two, neither is kept, and the group is left out
+ * the next scenes too even with room (60 of them), drawn again after;
+ * what's drawn outside it is kept as before. */
+static void group_triangles(int n)
+{
+    static const int corners[2][3]={{-3000,3000,0},{-2000,2000,1000}};
+    int k;
+    for(k=0;k<n;k++){
+        NitroPort_GxDirectWrite(0x40,0);
+        vertex(corners[k&1][0],corners[k&1][0],0);
+        vertex(corners[k&1][1],corners[k&1][0],0);
+        vertex(corners[k&1][2],corners[k&1][1],0);
+        NitroPort_GxDirectWrite(0x41,0);
+    }
+}
+static void test_scene_group(void)
+{
+    int k;
+    reset_geometry();
+    group_triangles(1);
+    NitroPort_Gx3dSetSceneReserve(NITRO_GX3D_MAX_TRIANGLES-2u);
+    NitroPort_Gx3dSceneGroup(7);
+    group_triangles(2);
+    NitroPort_Gx3dSceneGroup(0);
+    NitroPort_Gx3dSetSceneReserve(0);
+    group_triangles(1);
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==2);
+    CHECK(NitroPort_Gx3dScene()->dropped==2);
+    CHECK(NitroPort_Gx3dLastSceneWanted()==4);
+    /* (room enough now, but held out; another group isn't) */
+    for(k=0;k<59;k++){
+        NitroPort_Gx3dSceneGroup(7);
+        group_triangles(2);
+        NitroPort_Gx3dSceneGroup(8);
+        group_triangles(1);
+        NitroPort_Gx3dSceneGroup(0);
+        swap();
+        CHECK(NitroPort_Gx3dScene()->count==1);
+        CHECK(NitroPort_Gx3dScene()->dropped==2);
+    }
+    NitroPort_Gx3dSceneGroup(7);
+    group_triangles(2);
+    NitroPort_Gx3dSceneGroup(0);
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==2);
+    CHECK(NitroPort_Gx3dScene()->dropped==0);
+}
+
 /* The normals' colours kept (64 of them): a normal seen before in the
  * scene has the colour it would have alone, but not past what changes it
  * (the polygon's lights at BEGIN_VTXS, the vector matrix); a projection
@@ -2773,6 +2823,7 @@ static void run_all(void)
     test_bg0_composition();
     test_cpu_fifo_writes();
     test_scene_reserve();
+    test_scene_group();
     test_light_material_and_vectors();
     test_normals_kept();
     test_texture_matrix_modes();
