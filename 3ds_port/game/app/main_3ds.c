@@ -1830,6 +1830,9 @@ static volatile bool sStretchShown;
  * made again and nothing else (NitroPort_Render2DLastSpritesOnly): quick
  * to hand over, its layers as they were. */
 static bool sSpritesOnlyDrawn[2];
+/* (RenderScreen) Whether engine A's picture just drawn has a BG's band the
+ * compositor draws (gpuCircleOn 3: an HM's cut-in). */
+static bool sBandDrawn;
 
 static bool RenderScreen(int engine, bool aOnTop, u32 stamp)
 {
@@ -2017,6 +2020,9 @@ static bool RenderScreen(int engine, bool aOnTop, u32 stamp)
         layers->gpuObjsUnder = split.gpuObjsLeftOut ? split.gpuObjsUnder : 0;
         layers->gpuObjsBehind3d = split.gpuObjsLeftOut ? split.gpuObjsBehind3d : 0;
         layers->gpuCircle = split.gpuCircleOn;
+        if (engine == 0) {
+            sBandDrawn = split.gpuCircleOn == 3;
+        }
         layers->gpuCircleX = split.gpuCircleX;
         layers->gpuCircleRight = split.gpuCircleRight;
         layers->gpuCircleY = split.gpuCircleY;
@@ -2123,8 +2129,16 @@ static void DrawerMain(void *arg)
          * took 55-60 ms to hand over, the cut-in's steps came 3 to 7 times
          * a second, a log of 2026-11-05. A picture drawn whole still goes
          * below the geometry, as before. */
+        /* Nor in the Distortion World an HM's cut-in's picture (its band
+         * up): there the geometry's busy half the time even with the
+         * player standing still, and each picture, drawn in ~25 ms, waited
+         * 25-45 ms behind it to be handed over (~2 ms of work): the cut-in
+         * moved 8-12 times a second (a New 3DS log of 2026-12-16). Above
+         * it, the cut-in's steps come first and the 3D, still meanwhile,
+         * may leave out a scene or two. */
         lowered = d->readPriority != d->priority && (drawA || drawB) &&
-                  !(drawA && !drawB && sSpritesOnlyDrawn[0]);
+                  !(drawA && !drawB && sSpritesOnlyDrawn[0]) &&
+                  !(drawA && sBandDrawn && NitroPort_Field30());
         if (lowered) {
             svcSetThreadPriority(CUR_THREAD_HANDLE, d->priority);
         }
