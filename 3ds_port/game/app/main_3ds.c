@@ -3011,6 +3011,72 @@ static double TicksMs(u64 ticks)
     return (double)ticks * 1000.0 / SYSCLOCK_ARM11;
 }
 
+/* How long one read of the data pack takes the SD card, once at the start
+ * (before anything of it is in memory): 8 KB at four places, straight
+ * through the 3DS's file service and through stdio (as the pack is read),
+ * and 64 KB once. On a New 3DS each read in the game took ~35 ms whatever
+ * its size (a log of 2026-12-15); this says whether that's the card, the
+ * place in the file, or the way it's read. */
+static void LogSdReadTimes(void)
+{
+    static u8 buf[64 * 1024] __attribute__((aligned(32)));
+    double direct[4] = {0}, viaStdio[4] = {0}, big = 0;
+    FS_Archive sdmc;
+    Handle file;
+    u64 size = 0;
+    FILE *f;
+    int i;
+
+    if (R_FAILED(FSUSER_OpenArchive(&sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) {
+        return;
+    }
+    if (R_FAILED(FSUSER_OpenFile(&file, sdmc, fsMakePath(PATH_ASCII, "/3ds/pokeplatinum/platinum3ds.pak"),
+                                 FS_OPEN_READ, 0))) {
+        FSUSER_CloseArchive(sdmc);
+        return;
+    }
+    if (R_FAILED(FSFILE_GetSize(file, &size)) || size < (u64)8 << 20) {
+        FSFILE_Close(file);
+        FSUSER_CloseArchive(sdmc);
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        u32 got = 0;
+        u64 at = (size / 5 * (u64)(i + 1)) & ~(u64)0xFFF;
+        u64 start = svcGetSystemTick();
+
+        FSFILE_Read(file, &got, at, buf, 8192);
+        direct[i] = TicksMs(svcGetSystemTick() - start);
+    }
+    {
+        u32 got = 0;
+        u64 start = svcGetSystemTick();
+
+        FSFILE_Read(file, &got, (size / 10) & ~(u64)0xFFF, buf, sizeof(buf));
+        big = TicksMs(svcGetSystemTick() - start);
+    }
+    FSFILE_Close(file);
+    FSUSER_CloseArchive(sdmc);
+    f = fopen(PAK_PATH, "rb");
+    if (f != NULL) {
+        (void)setvbuf(f, NULL, _IONBF, 0);
+        for (i = 0; i < 4; i++) {
+            long at = (long)(((size / 5 * (u64)(i + 1)) + ((u64)1 << 20)) & ~(u64)0xFFF);
+            u64 start = svcGetSystemTick();
+
+            if (fseek(f, at, SEEK_SET) == 0) {
+                (void)fread(buf, 1, 8192, f);
+            }
+            viaStdio[i] = TicksMs(svcGetSystemTick() - start);
+        }
+        fclose(f);
+    }
+    NitroPort_Log("[perf] SD card, one read of the data pack: 8 KB at 20/40/60/80%%: %.1f %.1f %.1f %.1f ms "
+                  "(file service), %.1f %.1f %.1f %.1f ms (stdio); 64 KB %.1f ms",
+                  direct[0], direct[1], direct[2], direct[3],
+                  viaStdio[0], viaStdio[1], viaStdio[2], viaStdio[3], big);
+}
+
 static void NoteGameStall(u64 enter)
 {
     static uint32_t lastReads, lastDiskReads;
@@ -3421,9 +3487,11 @@ int main(int argc, char **argv)
                  * larger memory), and the field's small files read into
                  * it now: going between a route and a town reads 120-240
                  * small pieces in a frame (2026-10-30). */
-                u64 warmStart = svcGetSystemTick();
+                u64 warmStart;
                 uint32_t kb;
 
+                LogSdReadTimes();
+                warmStart = svcGetSystemTick();
                 if (isNew3ds) {
                     NitroPort_PakCacheBlocks(2048);
                 }

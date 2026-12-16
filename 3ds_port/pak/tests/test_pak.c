@@ -210,6 +210,19 @@ static int test_cache(void)
     CHECK(write_file(data, (92 + SIZE + 3) & ~3u));
     CHECK(pak_open(path, build, &pak) == PAK_OK);
     CHECK(pak_find(pak, 2, &size) == PAK_OK && size == SIZE);
+    {
+        /* A read of the card goes on into the file (PAK_READ_AHEAD_BYTES,
+         * 64 KB): the next pieces come without another. */
+        uint32_t reads, after;
+        CHECK(pak_read(pak, 2, 0, got, 10) == PAK_OK && memcmp(got, data + 92, 10) == 0);
+        pak_stats(pak, &reads, NULL);
+        CHECK(pak_read(pak, 2, 60000, got, 600) == PAK_OK && memcmp(got, data + 92 + 60000, 600) == 0);
+        pak_stats(pak, &after, NULL);
+        CHECK(after == reads);
+        CHECK(pak_read(pak, 2, 100000, got, 600) == PAK_OK && memcmp(got, data + 92 + 100000, 600) == 0);
+        pak_stats(pak, &after, NULL);
+        CHECK(after == reads + 1);
+    }
     for (k = 0; k < 3000; ++k) {
         size_t len, at;
         seed = seed * 1103515245u + 12345u;
