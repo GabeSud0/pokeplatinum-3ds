@@ -478,6 +478,9 @@ static void RemasterRender(uint16_t *out)
     static uint16_t gpuObjAtlas[NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H], sprites[400 * 240];
     /* (those behind the layer in front of the 3D: split.gpuObjsUnder) */
     static uint16_t spritesUnder[400 * 240];
+    /* (those behind the 3D, the Distortion World's clouds:
+     * split.gpuObjsBehind3d) */
+    static uint16_t spritesBehind3d[400 * 240];
     int aOnTop = NitroPort_EngineAOnTop() ? 1 : 0;
     int screen, gpuBg, gpuSign, objsUnderSign;
 
@@ -532,12 +535,41 @@ static void RemasterRender(uint16_t *out)
 
             memset(sprites, 0, sizeof(sprites));
             memset(spritesUnder, 0, sizeof(spritesUnder));
+            memset(spritesBehind3d, 0, sizeof(spritesBehind3d));
             for (k = 0; k < split.gpuObjCount; k++) {
                 const NitroGpuObj *o = &gpuObj[k];
-                uint16_t *layer = split.gpuObjsUnder && (int)((o->key >> 10) & 3) > split.gpuObjsUnder - 1 ? spritesUnder
-                                                                                                          : sprites;
+                uint16_t *layer = split.gpuObjsBehind3d && (int)((o->key >> 10) & 3) > split.gpuObjsBehind3d - 1
+                                      ? spritesBehind3d
+                                  : split.gpuObjsUnder && (int)((o->key >> 10) & 3) > split.gpuObjsUnder - 1
+                                      ? spritesUnder
+                                      : sprites;
                 int tx, ty;
 
+                if (o->affine) {
+                    /* (turned or scaled: each pixel of its box through its
+                     * matrix, from the box's middle, as the DS finds it) */
+                    int bw = o->w * (o->affine == 2 ? 2 : 1), bh = o->h * (o->affine == 2 ? 2 : 1);
+
+                    for (ty = 0; ty < bh; ty++) {
+                        for (tx = 0; tx < bw; tx++) {
+                            /* (its lines past the DS's 256 at the top: wrap) */
+                            int dx = tx - bw / 2, dy = ty - bh / 2, px = o->x + tx,
+                                py = o->y + ty - (o->wrap && o->y + ty >= 256 ? 256 : 0);
+                            int fx = ((o->pa * dx + o->pb * dy) >> 8) + o->w / 2, fy = ((o->pc * dx + o->pd * dy) >> 8) + o->h / 2;
+                            uint16_t t;
+
+                            if (fx < 0 || fy < 0 || fx >= o->w || fy >= o->h || px < 0 || px >= w || py < 0 || py >= h) {
+                                continue;
+                            }
+                            t = gpuObjAtlas[(o->ay + fy) * NITRO_GPU_OBJ_ATLAS_W + o->ax + fx];
+                            if (t & 1) {
+                                layer[py * w + px] = (uint16_t)(0x8000 | ((t >> 11) & 31) | (((t >> 6) & 31) << 5) |
+                                                                (((t >> 1) & 31) << 10));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 for (ty = 0; ty < o->h; ty++) {
                     for (tx = 0; tx < o->w; tx++) {
                         int px = o->x + tx, py = o->y + ty;
@@ -620,6 +652,12 @@ static void RemasterRender(uint16_t *out)
             for (x = 0; x < outW; x++) {
                 int cx = split.stretch ? x * width / outW : x, cy = split.stretch ? y * height / outH : y;
                 uint16_t c = under[cy * width + cx];
+
+                /* (the sprites behind the 3D: over the picture behind it,
+                 * as the 3DS's compositor draws them) */
+                if (split.gpuObjsLeftOut && split.gpuObjsBehind3d && (spritesBehind3d[cy * width + cx] & 0x8000)) {
+                    c = spritesBehind3d[cy * width + cx] & 0x7FFF;
+                }
 
                 if (sim && split.stretch) {
                     /* (its H-blank scrolls stretched too) */
@@ -1628,8 +1666,8 @@ static void ControlWait(void)
                 static uint16_t image[NITRO_GX3D_WIDTH * NITRO_GX3D_HEIGHT];
                 unsigned matched = 0, polygons = 0;
                 const NitroGx3dScene *mid = NitroPort_Gx3dMidScene(&matched, &polygons);
-                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway", mid ? "made" : "none",
-                              matched, polygons);
+                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway; %u triangles, %u polygons over the DS's limits",
+                              mid ? "made" : "none", matched, polygons, mid ? (unsigned)mid->count : 0u, mid ? (unsigned)mid->dropped : 0u);
                 if (mid) {
                     NitroPort_Gx3dSimulateGpu(mid, image);
                     if (!NitroPort_Gx3dWritePng(arg, image)) {
@@ -1650,8 +1688,8 @@ static void ControlWait(void)
                     w = 256;
                     h = 192;
                 }
-                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway", mid ? "made" : "none",
-                              matched, polygons);
+                NitroPort_Log("[pc] in-between scene: %s, %u of %u polygons halfway; %u triangles, %u polygons over the DS's limits",
+                              mid ? "made" : "none", matched, polygons, mid ? (unsigned)mid->count : 0u, mid ? (unsigned)mid->dropped : 0u);
                 if (mid) {
                     NitroPort_Gx3dSimulateGpuSized(mid, image, w, h);
                     if (WritePng(arg, image, w, h) != 0) {

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:54:15 +0000
+Subject: [PATCH] Strength on from one Distortion World floor to the next
+ (SDK_PORT_3DS)
+
+Asked for on 2026-12-14 (issue 221's playthrough): in the Distortion
+World's boulder puzzle Strength asked again on each floor. The game turns
+it off at every change of map, and the Distortion World's floors are maps
+of their own (FieldMap_ChangeZoneDistortionWorld, B5F and B6F for the
+puzzle). Kept on across those changes, as Rock Smash and Rock Climb are
+asked once a map (patch 0109); a warp or a door out still turns it off.
+---
+ src/overlay005/fieldmap.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/overlay005/fieldmap.c b/src/overlay005/fieldmap.c
+index 540420aa..d5774afd 100644
+--- a/src/overlay005/fieldmap.c
++++ b/src/overlay005/fieldmap.c
+@@ -82,6 +82,7 @@
+ #include "screen_fade.h"
+ #include "script_manager.h"
+ #include "system.h"
++#include "system_flags.h"
+ #include "unk_0202419C.h"
+ #include "unk_020559DC.h"
+ #ifdef SDK_PORT_3DS
+@@ -510,7 +511,19 @@ void FieldMap_ChangeZoneDistortionWorld(FieldSystem *fieldSystem, enum MapHeader
+     fieldSystem->location->mapHeaderID = mapHeaderID;
+ 
+     MapHeaderData_Load(fieldSystem, mapHeaderID);
++#ifdef SDK_PORT_3DS
++    // Strength stays on from one of the Distortion World's floors to the
++    // next (the boulder puzzle's are B5F and B6F, the player going down
++    // through its pits): asked once, as Rock Smash and Rock Climb are once
++    // a map (patch 0109). The game turned it off at each floor.
++    BOOL strengthOn = SystemFlag_HandleStrengthActive(SaveData_GetVarsFlags(fieldSystem->saveData), HANDLE_FLAG_CHECK);
++#endif
+     FieldMapChange_UpdateGameDataDistortionWorld(fieldSystem, 1);
++#ifdef SDK_PORT_3DS
++    if (strengthOn) {
++        SystemFlag_HandleStrengthActive(SaveData_GetVarsFlags(fieldSystem->saveData), HANDLE_FLAG_SET);
++    }
++#endif
+ 
+     u32 objEventCount = MapHeaderData_GetNumObjectEvents(fieldSystem);
+     const ObjectEvent *objEventList = MapHeaderData_GetObjectEvents(fieldSystem);
+-- 
+2.43.0
+

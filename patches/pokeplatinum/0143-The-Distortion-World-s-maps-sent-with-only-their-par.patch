@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 05:01:59 +0000
+Subject: [PATCH] The Distortion World's maps sent with only their parts in the
+ view
+
+---
+ src/overlay005/land_data.c | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/src/overlay005/land_data.c b/src/overlay005/land_data.c
+index 19b0b7b5..ef0e501a 100644
+--- a/src/overlay005/land_data.c
++++ b/src/overlay005/land_data.c
+@@ -4457,7 +4457,14 @@ static void Port_ExtrudeAhead(const LandDataManager *landDataMan)
+ // lamp's bulb and its glow, drawn the other way round look different.) A
+ // shape whose list can't be cut so is sent whole. Made a few shapes a
+ // scene, the model drawn whole meanwhile.
+-#define PORT_CELL_COPIES 6
++// The Distortion World's maps too (2026-12-15): its floors are tall, and
++// the camera is inside most of their boxes, so every map, the player's
++// floor's and the next one down's, was sent whole: 10,000 to 16,000
++// vertices a scene, all but a few hundred triangles' outside the view
++// (above the B5F waterfall: 16,000 for 770 triangles), 20-36 ms of the
++// New 3DS's 3D core a scene, the field at 15-20 frames a second. Its
++// player's floor and the next one down: 8 maps, room for them all.
++#define PORT_CELL_COPIES 10
+ #define PORT_CELLS       4   // (a side's)
+ #define PORT_CELL_ALWAYS 0xFF
+ #define PORT_CELL_NEVER  0xFE
+@@ -4555,10 +4562,15 @@ static BOOL Port_CellsMaps(const LandDataManager *landDataMan)
+ {
+     u8 matrixID = MapMatrix_GetMatrixID(landDataMan->mapMatrix);
+ 
+-    if (NitroPort_WideScreenExtra() == 0 || landDataMan->inDistortionWorld) {
++    if (NitroPort_WideScreenExtra() == 0) {
+         return FALSE;
+     }
+ 
++    // (the Distortion World's maps, every one: PORT_CELLS_DW)
++    if (landDataMan->inDistortionWorld) {
++        return TRUE;
++    }
++
+     for (int i = 0; i < (int)NELEMS(sPortCelledMatrices); i++) {
+         if (sPortCelledMatrices[i] == matrixID) {
+             return TRUE;
+@@ -8503,7 +8515,13 @@ static void LandDataManager_DistortionWorldRenderNextFloorMap(const u8 index, co
+     position.y += landDataMan->offset.y;
+     position.z += landDataMan->offset.z;
+ 
++#ifdef SDK_PORT_3DS
++    // (the 3DS port) Only its parts in the view, as the player's floor's
++    // (Port_RenderMapCells); the whole map until its cells are made.
++    if (landDataMan->loadedMaps[index]->valid == TRUE && !Port_RenderMapCells(landDataMan, index, &position)) {
++#else
+     if (landDataMan->loadedMaps[index]->valid == TRUE) {
++#endif
+         Easy3D_DrawRenderObj(&landDataMan->loadedMaps[index]->mapRenderObj, &position, &rotationMatrix, &scale);
+     }
+ }
+-- 
+2.43.0
+

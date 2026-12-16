@@ -33,7 +33,15 @@ extern "C" {
  * and where OAM has it (rawX 0-511, rawY 0-255) find it again in another
  * frame's OAM (NitroPort_GpuObjHalfway). What the game told of what it's of
  * (moved, NitroPort_SetOamMoves: 1 moved mdx, mdy pixels since the frame
- * before; 2 just come on; 0 nothing). */
+ * before; 2 just come on; 0 nothing). An affine one (rotated or scaled:
+ * affine 1, or 2 with the double size) has its pixels unturned in the
+ * atlas (w x h), x and y its box's top left (w x h, or twice that), and
+ * its matrix (pa, pb, pc, pd: 1/256s, as OAM has them): the pixel dx, dy
+ * from the box's middle shows the sprite's pixel w / 2 + (pa dx + pb dy) /
+ * 256, h / 2 + (pc dx + pd dy) / 256, nothing outside it. Its box going
+ * past the DS's 256 lines from one starting on the screen (twice 64 lines
+ * tall): wrap 1, its lines past 256 at the top too, 256 lines up, as the
+ * DS has them. */
 typedef struct NitroGpuObj {
     uint32_t key;
     short x, y, rawX, rawY;
@@ -41,6 +49,8 @@ typedef struct NitroGpuObj {
     uint16_t ax, ay;
     short mdx, mdy;
     uint8_t moved;
+    uint8_t affine, wrap;
+    short pa, pb, pc, pd;
 } NitroGpuObj;
 #define NITRO_GPU_OBJ_MAX 128
 #define NITRO_GPU_OBJ_ATLAS_W 256
@@ -84,6 +94,12 @@ typedef struct NitroRender2DSplit {
      * before that layer, over the rest, and the others after it; 0 none
      * (all in front of it all). */
     int gpuObjsUnder;
+    /* (the sprites left out, NitroPort_SpritesBehind3dOn: the Distortion
+     * World's clouds) Those behind the 3D, in front of everything else in
+     * the picture behind it (under): 1 + the 3D's priority (their OAM
+     * priority above it), the compositor drawing them over under, before
+     * the 3D, and the others as it would without them; 0 none. */
+    int gpuObjsBehind3d;
     /* (asked for with gpuCircle, below) A circle fade's window left out
      * of the picture for the compositor to draw (1): the picture drawn as
      * inside it everywhere; outside it the backdrop (gpuCircleColor,

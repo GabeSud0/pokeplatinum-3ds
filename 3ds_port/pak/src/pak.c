@@ -38,6 +38,13 @@ struct PakEntry {
  * field's streaming reads, its map blocks, buildings and music, pushed
  * them out of 4 MB). */
 #define PAK_BLOCKS_MAX 2048u
+/* A read of the card going on past what's wanted, to the end of the file
+ * it's in, by up to this much (blocks not here yet). On a New 3DS each
+ * request of the card took ~35 ms whatever its size (a log of 2026-12-15:
+ * 8 KB 35-37 ms, 48 KB 40 ms; at the start, 31 requests for 1440 KB in 1135
+ * ms), so the next pieces of the same file, often read right after (the
+ * Distortion World's floors, a map's buildings), come almost for free. */
+#define PAK_READ_AHEAD_BYTES (64u * 1024u)
 /* The most read at once through a buffer of its own (a bigger read goes
  * straight to the caller's memory, its edge blocks not kept). */
 #define PAK_SCRATCH_MAX (256u * 1024u)
@@ -345,7 +352,8 @@ static PakResult read_file(Pak *pak, uint64_t at, unsigned char *out, size_t len
     return PAK_OK;
 }
 
-static PakResult read_cached(Pak *pak, uint64_t absolute, unsigned char *out, size_t len)
+static PakResult read_cached(Pak *pak, uint64_t absolute, unsigned char *out, size_t len,
+                             uint64_t file_end)
 {
     /* (one thread reads the pack: the game's, as with the FILE before) */
     const uint64_t end = absolute + len;
@@ -376,6 +384,18 @@ static PakResult read_cached(Pak *pak, uint64_t absolute, unsigned char *out, si
          * kept whole (the first and last too, though the read wants only
          * part of them: the next read of the same piece finds them all). */
         for (m = n; m < last && pak->slot_of[m + 1u] == 0; ++m) {}
+        if (m == last) {
+            /* (and on into the file, PAK_READ_AHEAD_BYTES) */
+            uint32_t ahead = 0;
+            while (ahead < PAK_READ_AHEAD_BYTES / PAK_BLOCK_BYTES &&
+                   (uint64_t)(m + 1u) * PAK_BLOCK_BYTES < file_end &&
+                   (uint64_t)(m + 1u) * PAK_BLOCK_BYTES < pak->size &&
+                   (uint64_t)(m + 2u - n) * PAK_BLOCK_BYTES <= PAK_SCRATCH_MAX &&
+                   pak->slot_of[m + 1u] == 0) {
+                ++m;
+                ++ahead;
+            }
+        }
         run_end = (uint64_t)m * PAK_BLOCK_BYTES + block_length(pak, m);
         from = absolute > start ? absolute : start;
         to = end < run_end ? end : run_end;
@@ -416,7 +436,8 @@ PakResult pak_read(Pak *pak, uint32_t file_id, uint32_t offset,
         return PAK_ERR_RANGE;
     if (len == 0) return PAK_OK;
     absolute = (uint64_t)entry->offset + offset;
-    return read_cached(pak, absolute, (unsigned char *)buf, len);
+    return read_cached(pak, absolute, (unsigned char *)buf, len,
+                       (uint64_t)entry->offset + entry->size);
 }
 
 void pak_set_cache_blocks(Pak *pak, uint32_t blocks)

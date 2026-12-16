@@ -49,6 +49,7 @@ typedef struct GeoState {
     int clipDirty;
     int32_t wideNum, wideDen;   /* the view's width scale (NitroPort_Gx3dSetWideView) */
     int32_t tallNum, tallDen;   /* and its height's (NitroPort_Gx3dSetView) */
+    uint32_t reserve;   /* the scene's last triangles kept for what's drawn later (NitroPort_Gx3dSetSceneReserve) */
     Matrix pjStack, texStack;
     Matrix posStack[31], vecStack[31];
     int mode, pvLevel, pjLevel, texLevel, stackError;
@@ -870,14 +871,69 @@ static int polygon_hidden(unsigned any,unsigned all)
  * newVertices: the vertices this polygon adds when it isn't clipped (strips
  * share the previous polygon's). A clipped polygon stores its clipped
  * outline instead. */
+/* On the 3DS's wider or taller view the RAMs are as much bigger as the
+ * view is (its area to the DS's 256 x 192): a scene of the wider field
+ * holds what the DS's holds on its smaller one. With the DS's own, the
+ * Distortion World's floors on the wider field went past them (up to 180
+ * polygons a scene over, a log of 2026-12-14): what's drawn last, the
+ * people and the boulders, was left out, in every other picture. */
+static unsigned view_limit(unsigned ds)
+{
+    uint64_t w=s.wideNum==s.wideDen?256u:(uint32_t)s.wideDen;
+    uint64_t h=s.tallNum==s.tallDen?192u:(uint32_t)s.tallDen;
+    uint64_t area=w*h;
+    if(area<=256u*192u)return ds;
+    return (unsigned)((ds*area+256u*192u-1u)/(256u*192u));
+}
+/* A group of polygons drawn whole or not at all (NitroPort_Gx3dSceneGroup):
+ * the first of them that the scene has no room for takes the ones before
+ * it out again, and the rest are left out; then the whole group is, for
+ * GROUP_HOLD_SCENES scenes (not in one scene and out the next). */
+#define GROUP_SLOTS 32u
+#define GROUP_HOLD_SCENES 60u
+static struct { uint32_t id, until; } sGroupHeld[GROUP_SLOTS];
+static uint32_t sGroupId, sGroupStart, sGroupScenes;
+static int sGroupState;   /* 0: none; 1: being drawn; 2: left out */
+static void group_leave_out(NitroGx3dScene *scene)
+{
+    unsigned i, slot = 0;
+    if(sGroupState!=1)return;
+    scene->dropped+=scene->count-sGroupStart;
+    scene->count=sGroupStart;
+    sLastTriFirst=scene->count;sLastTriAdded=0;
+    sGroupState=2;
+    for(i=0;i<GROUP_SLOTS;i++){
+        if(sGroupHeld[i].id==sGroupId){slot=i;break;}
+        if((int32_t)(sGroupHeld[i].until-sGroupHeld[slot].until)<0)slot=i;
+    }
+    sGroupHeld[slot].id=sGroupId;
+    sGroupHeld[slot].until=sGroupScenes+GROUP_HOLD_SCENES;
+}
+static void scene_group(uint32_t id)
+{
+    unsigned i;
+    sGroupState=0;
+    sGroupId=id;
+    if(!id)return;
+    for(i=0;i<GROUP_SLOTS;i++)
+        if(sGroupHeld[i].id==id && (int32_t)(sGroupHeld[i].until-sGroupScenes)>0){
+            sGroupState=2;
+            return;
+        }
+    sGroupState=1;
+    sGroupStart=dest_scene()->count;
+}
+
 static void end_polygon(unsigned newVertices)
 {
     NitroGx3dScene *scene=dest_scene();
     unsigned i, vertices;
     sLastTriFirst=scene->count;sLastTriAdded=0;
     if(!sStagedCount)return;
+    if(sGroupState==2){scene->dropped+=sStagedCount;return;}
     vertices=sStagedClipped?sStagedVertices:newVertices;
-    if(s.framePolygons>=2048u || s.frameVertices+vertices>6144u){
+    if(s.framePolygons>=view_limit(NITRO_GX3D_MAX_POLYGONS) || s.frameVertices+vertices>view_limit(NITRO_GX3D_MAX_VERTICES)){
+        group_leave_out(scene);
         scene->dropped++;
         sDiag.overLimit++;
         return;
@@ -906,7 +962,15 @@ static void end_polygon(unsigned newVertices)
         if(a==31u)sDiag.alphaOpaque++;
         else if(a==0u)sDiag.alphaWire++;
         else sDiag.alphaTranslucent++;
-        if(scene->count>=NITRO_GX3D_MAX_TRIANGLES){scene->dropped++;continue;}
+        if(scene->count>=NITRO_GX3D_MAX_TRIANGLES-s.reserve){
+            if(sGroupState==1){
+                group_leave_out(scene);
+                scene->dropped+=sStagedCount-i;
+                return;
+            }
+            scene->dropped++;
+            continue;
+        }
         scene->triangles[scene->count++]=sStaged[i];
         sLastTriAdded++;
     }
@@ -2280,6 +2344,11 @@ static void test_command(GeoState *g,unsigned op,const uint32_t *p)
 #define OP_WIDE_VIEW 0xF2u   /* one parameter: the screen width (NitroPort_Gx3dSetWideView) */
 /* The next SWAP_BUFFERS's time, DISP3DCNT and 3D registers (swap_noted) */
 #define OP_SCENE_REGS 0xF3u
+/* Triangles kept back from here on (NitroPort_Gx3dSetSceneReserve) */
+#define OP_SCENE_RESERVE 0xF4u
+/* A group drawn whole or not at all from here on, 0: none (NitroPort_Gx3dSceneGroup) */
+#define OP_SCENE_GROUP 0xF5u
+static unsigned sLastSceneWanted;   /* (the last scene's triangles, those left out too) */
 #define SCENE_REGS_WORDS (2u+NITRO_GX3D_REGS_SIZE/4u+4u+1u)
 
 /* The whole engine (s): one command and its parameters. */
@@ -2385,6 +2454,9 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
         /* Which SWAP_BUFFERS it is (with the geometry thread, counting
          * them as the game's thread does: NitroPort_Gx3dEarlierSceneUnread). */
         NitroPort_MailboxTag(&sMailbox,sSwapsDone+1u);
+        __atomic_store_n(&sLastSceneWanted,scene->count+scene->dropped,__ATOMIC_RELAXED);
+        sGroupScenes++;
+        sGroupState=0;
         interp_mid(scene);   /* (published with it) */
         memcpy(sLastBgOfs,scene->bg_ofs,sizeof(sLastBgOfs));
         sLastStamp=scene->stamp;
@@ -2418,6 +2490,8 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case 0x70:case 0x71:case 0x72:test_command(&s,op,p);break;
     case OP_CLEAR_STACK_ERROR:s.stackError=0;s.pjLevel=0;break;
     case OP_WIDE_VIEW:set_wide_view(&s,(int)(p[0]&0xFFFFu),(int)(p[0]>>16));break;
+    case OP_SCENE_RESERVE:s.reserve=p[0];break;
+    case OP_SCENE_GROUP:scene_group(p[0]);break;
     case OP_SCENE_REGS:
         sPendingStamp=p[0];
         sPendingDisp3d=p[1];
@@ -3321,6 +3395,24 @@ static void run(unsigned op,const uint32_t *p)
 {
     if(sThreaded)produce(op,p);
     else execute(op,p);
+}
+unsigned NitroPort_Gx3dLastSceneWanted(void)
+{
+    return __atomic_load_n(&sLastSceneWanted,__ATOMIC_RELAXED);
+}
+void NitroPort_Gx3dSetSceneReserve(unsigned triangles)
+{
+    uint32_t p=triangles<NITRO_GX3D_MAX_TRIANGLES?triangles:NITRO_GX3D_MAX_TRIANGLES-1u;
+    initialize();
+    if(sThreaded)enqueue(OP_SCENE_RESERVE,&p,1,0);
+    else s.reserve=p;
+}
+void NitroPort_Gx3dSceneGroup(unsigned id)
+{
+    uint32_t p=id;
+    initialize();
+    if(sThreaded)enqueue(OP_SCENE_GROUP,&p,1,0);
+    else scene_group(p);
 }
 void NitroPort_Gx3dClearStackError(void)
 {

@@ -1339,6 +1339,88 @@ static void emit_normal_triangle(uint32_t normal)
     swap();
 }
 
+/* The scene's last triangles kept back (NitroPort_Gx3dSetSceneReserve):
+ * a triangle that would go into them is left out, and counted as wanted. */
+static void test_scene_reserve(void)
+{
+    static const int corners[2][3]={{-3000,3000,0},{-2000,2000,1000}};
+    int k;
+    reset_geometry();
+    NitroPort_Gx3dSetSceneReserve(NITRO_GX3D_MAX_TRIANGLES-1u);
+    for(k=0;k<2;k++){
+        NitroPort_GxDirectWrite(0x40,0);
+        vertex(corners[k][0],corners[k][0],0);
+        vertex(corners[k][1],corners[k][0],0);
+        vertex(corners[k][2],corners[k][1],0);
+        NitroPort_GxDirectWrite(0x41,0);
+    }
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==1);
+    CHECK(NitroPort_Gx3dScene()->dropped==1);
+    CHECK(NitroPort_Gx3dLastSceneWanted()==2);
+    NitroPort_Gx3dSetSceneReserve(0);
+    for(k=0;k<2;k++){
+        NitroPort_GxDirectWrite(0x40,0);
+        vertex(corners[k][0],corners[k][0],0);
+        vertex(corners[k][1],corners[k][0],0);
+        vertex(corners[k][2],corners[k][1],0);
+        NitroPort_GxDirectWrite(0x41,0);
+    }
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==2);
+    CHECK(NitroPort_Gx3dLastSceneWanted()==2);
+}
+
+/* A group drawn whole or not at all (NitroPort_Gx3dSceneGroup): with room
+ * for one triangle of its two, neither is kept, and the group is left out
+ * the next scenes too even with room (60 of them), drawn again after;
+ * what's drawn outside it is kept as before. */
+static void group_triangles(int n)
+{
+    static const int corners[2][3]={{-3000,3000,0},{-2000,2000,1000}};
+    int k;
+    for(k=0;k<n;k++){
+        NitroPort_GxDirectWrite(0x40,0);
+        vertex(corners[k&1][0],corners[k&1][0],0);
+        vertex(corners[k&1][1],corners[k&1][0],0);
+        vertex(corners[k&1][2],corners[k&1][1],0);
+        NitroPort_GxDirectWrite(0x41,0);
+    }
+}
+static void test_scene_group(void)
+{
+    int k;
+    reset_geometry();
+    group_triangles(1);
+    NitroPort_Gx3dSetSceneReserve(NITRO_GX3D_MAX_TRIANGLES-2u);
+    NitroPort_Gx3dSceneGroup(7);
+    group_triangles(2);
+    NitroPort_Gx3dSceneGroup(0);
+    NitroPort_Gx3dSetSceneReserve(0);
+    group_triangles(1);
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==2);
+    CHECK(NitroPort_Gx3dScene()->dropped==2);
+    CHECK(NitroPort_Gx3dLastSceneWanted()==4);
+    /* (room enough now, but held out; another group isn't) */
+    for(k=0;k<59;k++){
+        NitroPort_Gx3dSceneGroup(7);
+        group_triangles(2);
+        NitroPort_Gx3dSceneGroup(8);
+        group_triangles(1);
+        NitroPort_Gx3dSceneGroup(0);
+        swap();
+        CHECK(NitroPort_Gx3dScene()->count==1);
+        CHECK(NitroPort_Gx3dScene()->dropped==2);
+    }
+    NitroPort_Gx3dSceneGroup(7);
+    group_triangles(2);
+    NitroPort_Gx3dSceneGroup(0);
+    swap();
+    CHECK(NitroPort_Gx3dScene()->count==2);
+    CHECK(NitroPort_Gx3dScene()->dropped==0);
+}
+
 /* The normals' colours kept (64 of them): a normal seen before in the
  * scene has the colour it would have alone, but not past what changes it
  * (the polygon's lights at BEGIN_VTXS, the vector matrix); a projection
@@ -1686,6 +1768,23 @@ static void test_translucency_and_scene_limits(void)
     scene=NitroPort_Gx3dScene();
     CHECK(scene->count==NITRO_GX3D_MAX_POLYGONS);
     CHECK(scene->dropped>0);
+
+    /* On the 3DS's whole 400 x 240 view the polygon RAM is as much bigger
+     * as the view (1.95 times): the DS's 2,049 all kept, 4,000 at most. */
+    reset_geometry();
+    NitroPort_Gx3dSetView(400,240);
+    for(i=0;i<2049u;i++)triangle(0,RGB(31,0,0));
+    swap();
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene->count==2049u);
+    CHECK(scene->dropped==0);
+    reset_geometry();
+    for(i=0;i<4001u;i++)triangle(0,RGB(31,0,0));
+    swap();
+    scene=NitroPort_Gx3dScene();
+    CHECK(scene->count==4000u);
+    CHECK(scene->dropped==1u);
+    NitroPort_Gx3dSetView(256,192);
 
     /* Polygons outside the view take no polygon RAM on the DS: a big map
      * that's mostly off-screen doesn't push out what's drawn after it. */
@@ -2723,6 +2822,8 @@ static void run_all(void)
     test_clear_and_status();
     test_bg0_composition();
     test_cpu_fifo_writes();
+    test_scene_reserve();
+    test_scene_group();
     test_light_material_and_vectors();
     test_normals_kept();
     test_texture_matrix_modes();

@@ -95,8 +95,24 @@ void NitroPort_SetWeatherSprites(int on);
  * while a weather's sprites play: 2, the sprites drawn so in front of the
  * BGs that show (one with nothing on it doesn't count, nor the place name
  * sign the compositor draws over them), the picture not drawn again as the
- * drops fall. 0: neither. */
+ * drops fall. Or (3) in the Distortion World, whose sky's clouds turn as
+ * they drift: the sprites drawn so (as 1) with those behind the 3D in
+ * front of the BGs behind it drawn too (NitroPort_SetSpritesBehind3d), the
+ * picture not drawn again as they move. 0: none of those. */
 int NitroPort_GpuSprites(void);
+/* From the game: the field's sprites behind the 3D (the Distortion World's
+ * clouds) may be drawn by the compositor too, while on: alone
+ * (NitroPort_GpuSprites 3), or with those of another mode (the HM cut-in's,
+ * a text box's) in front of everything. */
+void NitroPort_SetSpritesBehind3d(int on);
+int NitroPort_SpritesBehind3dOn(void);
+/* From the game: the field shown at 30 frames a second while on (the
+ * Distortion World: its floors one under another fill a scene, and the
+ * New 3DS's two cores can't make 60 of it), not 60 with the in-between
+ * scenes: every scene shown, evenly, rather than half of them unevenly.
+ * Not in a battle. */
+void NitroPort_SetField30(int on);
+int NitroPort_Field30(void);
 /* (tests, the PC runner) 1: pictures, 0: the UI, -1: as the overlays say. */
 void NitroPort_WideForcePictures(int mode);
 /* Changes whenever a window is added or removed. */

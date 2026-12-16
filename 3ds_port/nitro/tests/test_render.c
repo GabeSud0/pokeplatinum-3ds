@@ -3456,6 +3456,166 @@ static void test_band_objs(void)
     GX_SetVisibleWnd(GX_WNDMASK_NONE);
 }
 
+/* The Distortion World's clouds (NitroPort_SetSpritesBehind3d, gpuObjs 3):
+ * affine sprites (turned or scaled, double size) behind the 3D, in front of
+ * the BG behind it, left out of the picture for the compositor to draw over
+ * it before the 3D (gpuObjsBehind3d), their pixels unturned in the atlas,
+ * their matrix and box with them; their places and matrices not a change;
+ * a double box past the DS's 256 lines from the screen marked (wrap); one
+ * in front of everything left out with them (a text box's), drawn as
+ * before; a BG behind the 3D in front of them keeps them in the picture,
+ * as does the flag off. */
+static void test_behind3d_objs(void)
+{
+    static u8 tiles[64], objTile[32];
+    static u16 map1[32 * 32];
+    static u16 pltt[16] = { GREY, GREY };
+    static u16 objPltt[16] = { 0, BLUE, RED };
+    static uint32_t rgba[256 * 192];
+    static u16 under[256 * 192], over[256 * 192], atlas[NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H];
+    static u8 overAlpha[256 * 192];
+    static GXOamAttr oam[128];
+    static NitroGpuObj objs[NITRO_GPU_OBJ_MAX];
+    MtxFx22 twice = { FX32_ONE / 2, 0, 0, FX32_ONE / 2 };
+    MtxFx22 turned = { 0, -FX32_ONE / 2, FX32_ONE / 2, 0 };
+    NitroRender2DSplit split;
+    int i;
+
+    Reset();
+    GX_SetGraphicsMode(GX_DISPMODE_GRAPHICS, GX_BGMODE_0, GX_BG0_AS_3D);
+    GX_SetOBJVRamModeChar(GX_OBJVRAMMODE_CHAR_1D_32K);
+    MakeTile4(tiles + 32, 1);
+    for (i = 0; i < 8; i++) {
+        objTile[i * 4 + 0] = 0x11;   /* x 0-3: blue */
+        objTile[i * 4 + 1] = 0x11;
+        objTile[i * 4 + 2] = 0x22;   /* x 4-7: red */
+        objTile[i * 4 + 3] = 0x22;
+    }
+    for (i = 0; i < 32 * 32; i++) {
+        map1[i] = 1;                 /* (BG1: grey everywhere, the sky) */
+    }
+    G2_SetBG1Control(GX_BG_SCRSIZE_TEXT_256x256, GX_BG_COLORMODE_16, GX_BG_SCRBASE_0x0000,
+                     GX_BG_CHARBASE_0x04000, GX_BG_EXTPLTT_01);
+    GX_LoadBG1Char(tiles, 0, sizeof(tiles));
+    GX_LoadBG1Scr(map1, 0, sizeof(map1));
+    GX_LoadBGPltt(pltt, 0, sizeof(pltt));
+    GX_LoadOBJ(objTile, 0, sizeof(objTile));
+    GX_LoadOBJPltt(objPltt, 0, sizeof(objPltt));
+    G2_SetBG0Priority(2);
+    G2_SetBG1Priority(3);            /* (behind the 3D, and behind the clouds) */
+    for (i = 0; i < 256 * 192; i++) {
+        rgba[i] = 0x40404000u;       /* (the 3D clear here) */
+    }
+    NitroPort_Gx3dPublishRGBA8(rgba, 256 * 192);
+    NitroPort_SetSpritesBehind3d(1);
+    MI_CpuFillFast(oam, 0x0200, sizeof(oam));   /* all hidden */
+    /* a cloud: 8 x 8 twice as big, its 16 x 16 box at (40, 40), behind the 3D */
+    G2_SetOBJAttr(&oam[0], 40, 40, 3, GX_OAM_MODE_NORMAL, FALSE, GX_OAM_EFFECT_AFFINE_DOUBLE,
+                  GX_OAM_SHAPE_8x8, GX_OAM_COLORMODE_16, 0, 0, 0);
+    G2_SetOBJEffect(&oam[0], GX_OAM_EFFECT_AFFINE_DOUBLE, 0);
+    G2_SetOBJAffine((GXOamAffine *)&oam[0], &twice);
+    DC_FlushRange(oam, sizeof(oam));
+    GX_LoadOAM(oam, 0, sizeof(oam));
+    GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG1 | GX_PLANEMASK_OBJ);
+
+    /* not asked for: in the picture, as the DS draws it */
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 0 && split.gpuObjsBehind3d == 0);
+    CHECK(under[47 * 256 + 47] == BLUE && under[47 * 256 + 48] == RED);
+    /* asked for: left out, behind the 3D */
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    split.gpuObjs = 3;
+    split.gpuObj = objs;
+    split.gpuObjAtlas = atlas;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 1 && split.gpuObjsBehind3d == 1 + 2 && split.gpuObjsUnder == 0);
+    CHECK(split.gpuObjCount == 1);
+    CHECK(under[47 * 256 + 47] == GREY && under[47 * 256 + 48] == GREY);
+    CHECK(objs[0].affine == 2 && objs[0].wrap == 0 && objs[0].x == 40 && objs[0].y == 40);
+    CHECK(objs[0].w == 8 && objs[0].h == 8 && objs[0].pa == 128 && objs[0].pb == 0 && objs[0].pc == 0 &&
+          objs[0].pd == 128);
+    /* (its pixels unturned: RGBA5551, red in the top bits) */
+    CHECK(atlas[objs[0].ay * NITRO_GPU_OBJ_ATLAS_W + objs[0].ax] == ((31 << 1) | 1));
+    CHECK(atlas[objs[0].ay * NITRO_GPU_OBJ_ATLAS_W + objs[0].ax + 4] == ((31 << 11) | 1));
+    /* turning and moving: not a change */
+    NitroPort_Render2DSplitIfChanged(0, under, &split);
+    NitroPort_Render2DSplitIfChanged(0, under, &split);
+    CHECK(NitroPort_Render2DSplitIfChanged(0, under, &split) == 0);
+    G2_SetOBJAffine((GXOamAffine *)&oam[0], &turned);
+    G2_SetOBJPosition(&oam[0], 60, 30);
+    GX_LoadOAM(oam, 0, sizeof(oam));
+    CHECK(NitroPort_Render2DSplitIfChanged(0, under, &split) == 0);
+    /* a double box from line 150 past 256: wrap */
+    G2_SetOBJPosition(&oam[0], 60, 150);
+    oam[0].attr1 = (u16)((oam[0].attr1 & ~0xC000) | 0xC000);   /* (64 x 64: a 128 x 128 box) */
+    GX_LoadOAM(oam, 0, sizeof(oam));
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    split.gpuObjs = 3;
+    split.gpuObj = objs;
+    split.gpuObjAtlas = atlas;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 1 && split.gpuObjCount == 1);
+    CHECK(objs[0].y == 150 && objs[0].wrap == 1 && objs[0].w == 64 && objs[0].pa == 0 && objs[0].pb == -128);
+    /* one in front of everything too (a text box's): left out with them */
+    G2_SetOBJAttr(&oam[1], 100, 100, 1, GX_OAM_MODE_NORMAL, FALSE, GX_OAM_EFFECT_NONE,
+                  GX_OAM_SHAPE_8x8, GX_OAM_COLORMODE_16, 0, 0, 0);
+    GX_LoadOAM(oam, 0, sizeof(oam));
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    split.gpuObjs = 3;
+    split.gpuObj = objs;
+    split.gpuObjAtlas = atlas;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 1 && split.gpuObjsBehind3d == 1 + 2 && split.gpuObjCount == 2);
+    CHECK(!(over[100 * 256 + 100] & 0x8000));
+    /* a BG behind the 3D in front of the cloud (priority 2, as the 3D's):
+     * all in the picture */
+    G2_SetBG2ControlText(GX_BG_SCRSIZE_TEXT_256x256, GX_BG_COLORMODE_16, GX_BG_SCRBASE_0x0800,
+                         GX_BG_CHARBASE_0x04000);
+    G2_SetBG2Priority(2);
+    GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG1 | GX_PLANEMASK_BG2 | GX_PLANEMASK_OBJ);
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    split.gpuObjs = 3;
+    split.gpuObj = objs;
+    split.gpuObjAtlas = atlas;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 0 && split.gpuObjsBehind3d == 0);
+    CHECK(over[100 * 256 + 100] == (BLUE | 0x8000));
+    /* the flag off (another mode's, the HM cut-in's): the cloud keeps the
+     * sprites in the picture, as before */
+    GX_SetVisiblePlane(GX_PLANEMASK_BG0 | GX_PLANEMASK_BG1 | GX_PLANEMASK_OBJ);
+    NitroPort_SetSpritesBehind3d(0);
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    split.gpuObjs = 1;
+    split.gpuObj = objs;
+    split.gpuObjAtlas = atlas;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 0 && split.gpuObjsBehind3d == 0);
+    /* on, with the HM cut-in's mode: left out, the cloud behind the 3D */
+    NitroPort_SetSpritesBehind3d(1);
+    memset(&split, 0, sizeof(split));
+    split.over = over;
+    split.overAlpha = overAlpha;
+    split.gpuObjs = 1;
+    split.gpuObj = objs;
+    split.gpuObjAtlas = atlas;
+    NitroPort_Render2DSplit(0, under, &split);
+    CHECK(split.gpuObjsLeftOut == 1 && split.gpuObjsBehind3d == 1 + 2 && split.gpuObjCount == 2);
+    NitroPort_SetSpritesBehind3d(0);
+}
+
 /* A text box up in the rain (a weather's sprites, gpuObjs 2): the drops
  * behind the box's BG, in front of the 3D, left out to be drawn under the
  * layer in front of the 3D (gpuObjsUnder), their places then no change;
@@ -5816,6 +5976,7 @@ int main(int argc, char **argv)
     test_window_rows();
     test_bg_rows();
     test_band_objs();
+    test_behind3d_objs();
     test_text_box_objs();
     test_wide_map_past_edges();
     test_gpu_bg();

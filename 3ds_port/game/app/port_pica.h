@@ -320,6 +320,11 @@ typedef struct ComposeLayers {
      * priority above it drawn before that layer (over the rest), the
      * others after it; 0 all after it. */
     int gpuObjsUnder;
+    /* (NitroRender2DSplit.gpuObjsBehind3d) Those sprites behind the 3D
+     * (the Distortion World's clouds): 1 + the 3D's priority, those of a
+     * priority above it drawn over the picture behind it, before the 3D,
+     * the others as without them; 0 none. */
+    int gpuObjsBehind3d;
     /* A circle fade left out of the picture for the compositor to draw
      * (NitroRender2DSplit.gpuCircleOn): its middle on the canvas, radius and
      * the colour outside it (RGB555), as the picture was drawn; drawn where

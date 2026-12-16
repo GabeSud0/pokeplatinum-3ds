@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:50:50 +0000
+Subject: [PATCH] The Distortion World's further floors lose whole maps, not
+ pieces, in a full scene
+
+A scene too full lost the triangles past its room one by one: pieces of the next floor down and of the floors drawn for the wider view, here and there, coming and going as the camera moved. Each of those maps is now drawn whole or not at all (NitroPort_Gx3dSceneGroup), and one left out stays out for two seconds.
+---
+ src/overlay005/land_data.c | 31 ++++++++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/src/overlay005/land_data.c b/src/overlay005/land_data.c
+index ef0e501a..5a8ccd51 100644
+--- a/src/overlay005/land_data.c
++++ b/src/overlay005/land_data.c
+@@ -35,6 +35,14 @@
+ 
+ #include "gfx_box_test.h"
+ extern int NitroPort_WideScreenExtra(void);
++extern void NitroPort_Gx3dSceneGroup(unsigned id);
++// (the 3DS port) The Distortion World's maps of the floors further off (the
++// next one down, the ones drawn for the wider view) each drawn whole or not
++// at all: a scene too full lost the triangles past its room one by one,
++// pieces of those maps here and there, coming and going as the camera moved
++// (a New 3DS log of 2026-12-15: 100-240 a scene). Now it loses whole maps,
++// each kept out a couple of seconds (NitroPort_Gx3dSceneGroup).
++#define PORT_DW_GROUP(landDataID) (0x100000u | (unsigned)(landDataID))
+ #endif
+ 
+ #define MAP_LAZY_LOADER_SLOT_COUNT            2
+@@ -8518,12 +8526,27 @@ static void LandDataManager_DistortionWorldRenderNextFloorMap(const u8 index, co
+ #ifdef SDK_PORT_3DS
+     // (the 3DS port) Only its parts in the view, as the player's floor's
+     // (Port_RenderMapCells); the whole map until its cells are made.
+-    if (landDataMan->loadedMaps[index]->valid == TRUE && !Port_RenderMapCells(landDataMan, index, &position)) {
++    BOOL valid = landDataMan->loadedMaps[index]->valid == TRUE;
++    unsigned group = valid ? PORT_DW_GROUP(MapMatrix_GetLandDataIDByIndex(landDataMan->loadedMaps[index]->mapMatrixIndex, landDataMan->mapMatrix)) : 0;
++
++    if (valid) {
++        NNS_G3dGeFlushBuffer();
++        NitroPort_Gx3dSceneGroup(group);
++    }
++
++    if (valid && !Port_RenderMapCells(landDataMan, index, &position)) {
+ #else
+     if (landDataMan->loadedMaps[index]->valid == TRUE) {
+ #endif
+         Easy3D_DrawRenderObj(&landDataMan->loadedMaps[index]->mapRenderObj, &position, &rotationMatrix, &scale);
+     }
++#ifdef SDK_PORT_3DS
++
++    if (valid) {
++        NNS_G3dGeFlushBuffer();
++        NitroPort_Gx3dSceneGroup(0);
++    }
++#endif
+ }
+ 
+ void LandDataManager_DistortionWorldEndWithoutFreeing(LandDataManager *landDataMan)
+@@ -9103,6 +9126,10 @@ BOOL LandDataManager_PortDrawDistWorldMap(const AreaDataManager *areaDataMan, Mo
+         }
+     }
+ 
++    // (with its props, one group: PORT_DW_GROUP)
++    NNS_G3dGeFlushBuffer();
++    NitroPort_Gx3dSceneGroup(PORT_DW_GROUP(landDataID));
++
+     if (GFXBoxTest_IsModelInView(model, position, &rotationMatrix, &scale)) {
+         Easy3D_DrawRenderObj(&map->renderObj, position, &rotationMatrix, &scale);
+     }
+@@ -9113,6 +9140,8 @@ BOOL LandDataManager_PortDrawDistWorldMap(const AreaDataManager *areaDataMan, Mo
+         MapPropManager_Render(position, areaDataMan, AreaDataManager_IsOutdoorsLighting(areaDataMan), modelAttrs, map->props);
+     }
+ 
++    NNS_G3dGeFlushBuffer();
++    NitroPort_Gx3dSceneGroup(0);
+     return TRUE;
+ }
+ 
+-- 
+2.43.0
+

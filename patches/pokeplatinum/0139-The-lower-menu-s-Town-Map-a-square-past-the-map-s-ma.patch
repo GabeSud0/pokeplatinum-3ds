@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pokeplatinum-3ds <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:18:34 +0000
+Subject: [PATCH] The lower menu's Town Map: a square past the map's matrix not
+ read (SDK_PORT_3DS)
+
+StartMenu_PortMapSquare looked up the player's square in the map's matrix
+to tell whether they're on the main map. In the Distortion World the
+floors stand past their small matrix (B5F's start is square 2, 1), so it
+read past the matrix's list and failed a GF_ASSERT twice every frame the
+panel was checked. A square outside the matrix isn't on the main map:
+the exit's place is used, as for any other map off it.
+---
+ src/start_menu.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/start_menu.c b/src/start_menu.c
+index 6cd6f541..20204684 100644
+--- a/src/start_menu.c
++++ b/src/start_menu.c
+@@ -2501,8 +2501,12 @@ static void StartMenu_PortMapSquare(FieldSystem *fieldSystem, int *x, int *z)
+ {
+     int playerX = PlayerAvatar_GetXPos(fieldSystem->playerAvatar);
+     int playerZ = PlayerAvatar_GetZPos(fieldSystem->playerAvatar);
++    int squareX = playerX / MAP_TILES_COUNT_X, squareZ = playerZ / MAP_TILES_COUNT_Z;
+ 
+-    if (!MapHeader_IsOnMainMatrix(MapMatrix_GetMapHeaderIDAtCoords(fieldSystem->mapMatrix, playerX / MAP_TILES_COUNT_X, playerZ / MAP_TILES_COUNT_Z))) {
++    // (outside the map's matrix, as in the Distortion World, whose floors
++    // are placed past their small matrix: not on the main map either)
++    if (playerX < 0 || playerZ < 0 || squareX >= MapMatrix_GetWidth(fieldSystem->mapMatrix) || squareZ >= MapMatrix_GetHeight(fieldSystem->mapMatrix)
++        || !MapHeader_IsOnMainMatrix(MapMatrix_GetMapHeaderIDAtCoords(fieldSystem->mapMatrix, squareX, squareZ))) {
+         Location *exit = FieldOverworldState_GetExitLocation(SaveData_GetFieldOverworldState(fieldSystem->saveData));
+ 
+         playerX = exit->x;
+-- 
+2.43.0
+

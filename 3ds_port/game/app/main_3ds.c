@@ -686,10 +686,17 @@ static void NoteComposed(uint32_t wokenAt,u32 wokenTick)
     if(span>__atomic_load_n(&sComposeSpan,__ATOMIC_RELAXED))
         __atomic_store_n(&sComposeSpan,span,__ATOMIC_RELAXED);
 }
+/* (the field at 30 a second, NitroPort_Field30: every other V-blank at
+ * least, at 1x too) */
+static int ComposeEvery(void)
+{
+    int every=NitroPort_SpeedComposeEvery();
+    return NitroPort_Field30() && every<2 ? 2 : every;
+}
 static bool ComposeWaits(void)
 {
-    return SpeedHalves()>2 && !__atomic_load_n(&sComposeForce,__ATOMIC_ACQUIRE) &&
-           (int32_t)(NitroPort_ComposeVBlanks()-sComposedAt)<NitroPort_SpeedComposeEvery();
+    return (SpeedHalves()>2 || NitroPort_Field30()) && !__atomic_load_n(&sComposeForce,__ATOMIC_ACQUIRE) &&
+           (int32_t)(NitroPort_ComposeVBlanks()-sComposedAt)<ComposeEvery();
 }
 /* The remaster: the newest scene is kept (drawn again whenever the
  * screen is composed again) until a newer one is out; a frame is composed
@@ -726,6 +733,8 @@ static void GpuComposeLoop(void)
         if(ComposeWaits())continue;   /* (faster than 1x, after a long one: ComposeWaits) */
         if(scene==NULL || NitroPort_Gx3dNewerScene(seen)){
             const NitroGx3dScene *next;
+            /* (no in-between frames with the field at 30: NitroPort_Field30) */
+            bool fps60=sFps60 && !NitroPort_Field30();
             if(scene && !sceneDone){
                 /* Still waiting (for its 2D, or a framebuffer): drawn now,
                  * with the 2D there is, before the newer one (not
@@ -754,12 +763,12 @@ static void GpuComposeLoop(void)
                 sceneDone=false;
                 /* 60 frames a second: its in-between scene first, a V-blank
                  * before it (while frames fit: NitroPort_ComposeWantsMid). */
-                if(sFps60)mid=NitroPort_Gx3dMidOf(scene);
+                if(fps60)mid=NitroPort_Gx3dMidOf(scene);
                 /* (none: an in-between frame for the 2D's fades alone, with
                  * the scene's 3D, if one changed: walking out of a
                  * building, the map's first scenes have none, and its band
                  * opened 30 times a second) */
-                fadesMid=sFps60 && mid==NULL;
+                fadesMid=fps60 && mid==NULL;
                 if(fadesMid)mid=scene;
                 __atomic_fetch_add(&sGpuScenes,1u,__ATOMIC_RELAXED);
                 __atomic_fetch_add(&sGpuTriangles,scene->count,__ATOMIC_RELAXED);
@@ -1821,6 +1830,9 @@ static volatile bool sStretchShown;
  * made again and nothing else (NitroPort_Render2DLastSpritesOnly): quick
  * to hand over, its layers as they were. */
 static bool sSpritesOnlyDrawn[2];
+/* (RenderScreen) Whether engine A's picture just drawn has a BG's band the
+ * compositor draws (gpuCircleOn 3: an HM's cut-in). */
+static bool sBandDrawn;
 
 static bool RenderScreen(int engine, bool aOnTop, u32 stamp)
 {
@@ -2006,7 +2018,11 @@ static bool RenderScreen(int engine, bool aOnTop, u32 stamp)
         layers->gpuObjCount = split.gpuObjsLeftOut ? split.gpuObjCount : -1;
         layers->gpuObjsUnderSign = split.gpuObjsLeftOut && split.gpuSignLeftOut && split.gpuObjs == 2;
         layers->gpuObjsUnder = split.gpuObjsLeftOut ? split.gpuObjsUnder : 0;
+        layers->gpuObjsBehind3d = split.gpuObjsLeftOut ? split.gpuObjsBehind3d : 0;
         layers->gpuCircle = split.gpuCircleOn;
+        if (engine == 0) {
+            sBandDrawn = split.gpuCircleOn == 3;
+        }
         layers->gpuCircleX = split.gpuCircleX;
         layers->gpuCircleRight = split.gpuCircleRight;
         layers->gpuCircleY = split.gpuCircleY;
@@ -2113,8 +2129,16 @@ static void DrawerMain(void *arg)
          * took 55-60 ms to hand over, the cut-in's steps came 3 to 7 times
          * a second, a log of 2026-11-05. A picture drawn whole still goes
          * below the geometry, as before. */
+        /* Nor in the Distortion World an HM's cut-in's picture (its band
+         * up): there the geometry's busy half the time even with the
+         * player standing still, and each picture, drawn in ~25 ms, waited
+         * 25-45 ms behind it to be handed over (~2 ms of work): the cut-in
+         * moved 8-12 times a second (a New 3DS log of 2026-12-16). Above
+         * it, the cut-in's steps come first and the 3D, still meanwhile,
+         * may leave out a scene or two. */
         lowered = d->readPriority != d->priority && (drawA || drawB) &&
-                  !(drawA && !drawB && sSpritesOnlyDrawn[0]);
+                  !(drawA && !drawB && sSpritesOnlyDrawn[0]) &&
+                  !(drawA && sBandDrawn && NitroPort_Field30());
         if (lowered) {
             svcSetThreadPriority(CUR_THREAD_HANDLE, d->priority);
         }
@@ -3001,6 +3025,72 @@ static double TicksMs(u64 ticks)
     return (double)ticks * 1000.0 / SYSCLOCK_ARM11;
 }
 
+/* How long one read of the data pack takes the SD card, once at the start
+ * (before anything of it is in memory): 8 KB at four places, straight
+ * through the 3DS's file service and through stdio (as the pack is read),
+ * and 64 KB once. On a New 3DS each read in the game took ~35 ms whatever
+ * its size (a log of 2026-12-15); this says whether that's the card, the
+ * place in the file, or the way it's read. */
+static void LogSdReadTimes(void)
+{
+    static u8 buf[64 * 1024] __attribute__((aligned(32)));
+    double direct[4] = {0}, viaStdio[4] = {0}, big = 0;
+    FS_Archive sdmc;
+    Handle file;
+    u64 size = 0;
+    FILE *f;
+    int i;
+
+    if (R_FAILED(FSUSER_OpenArchive(&sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) {
+        return;
+    }
+    if (R_FAILED(FSUSER_OpenFile(&file, sdmc, fsMakePath(PATH_ASCII, "/3ds/pokeplatinum/platinum3ds.pak"),
+                                 FS_OPEN_READ, 0))) {
+        FSUSER_CloseArchive(sdmc);
+        return;
+    }
+    if (R_FAILED(FSFILE_GetSize(file, &size)) || size < (u64)8 << 20) {
+        FSFILE_Close(file);
+        FSUSER_CloseArchive(sdmc);
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        u32 got = 0;
+        u64 at = (size / 5 * (u64)(i + 1)) & ~(u64)0xFFF;
+        u64 start = svcGetSystemTick();
+
+        FSFILE_Read(file, &got, at, buf, 8192);
+        direct[i] = TicksMs(svcGetSystemTick() - start);
+    }
+    {
+        u32 got = 0;
+        u64 start = svcGetSystemTick();
+
+        FSFILE_Read(file, &got, (size / 10) & ~(u64)0xFFF, buf, sizeof(buf));
+        big = TicksMs(svcGetSystemTick() - start);
+    }
+    FSFILE_Close(file);
+    FSUSER_CloseArchive(sdmc);
+    f = fopen(PAK_PATH, "rb");
+    if (f != NULL) {
+        (void)setvbuf(f, NULL, _IONBF, 0);
+        for (i = 0; i < 4; i++) {
+            long at = (long)(((size / 5 * (u64)(i + 1)) + ((u64)1 << 20)) & ~(u64)0xFFF);
+            u64 start = svcGetSystemTick();
+
+            if (fseek(f, at, SEEK_SET) == 0) {
+                (void)fread(buf, 1, 8192, f);
+            }
+            viaStdio[i] = TicksMs(svcGetSystemTick() - start);
+        }
+        fclose(f);
+    }
+    NitroPort_Log("[perf] SD card, one read of the data pack: 8 KB at 20/40/60/80%%: %.1f %.1f %.1f %.1f ms "
+                  "(file service), %.1f %.1f %.1f %.1f ms (stdio); 64 KB %.1f ms",
+                  direct[0], direct[1], direct[2], direct[3],
+                  viaStdio[0], viaStdio[1], viaStdio[2], viaStdio[3], big);
+}
+
 static void NoteGameStall(u64 enter)
 {
     static uint32_t lastReads, lastDiskReads;
@@ -3083,7 +3173,7 @@ void NitroPort_OnFrame(void)
     /* (and not above 1x SPEED: the game makes more scenes itself then, the
      * in-between ones would only add work) */
     if (sRemaster) {
-        NitroPort_Gx3dSetInterpolation(sFps60 && !NitroPort_WidePictures() && SpeedHalves() <= 2);
+        NitroPort_Gx3dSetInterpolation(sFps60 && !NitroPort_WidePictures() && !NitroPort_Field30() && SpeedHalves() <= 2);
     }
     NitroPort_Gx3dFlush();        /* the geometry thread has the frame's commands */
     sFrame++;
@@ -3411,9 +3501,11 @@ int main(int argc, char **argv)
                  * larger memory), and the field's small files read into
                  * it now: going between a route and a town reads 120-240
                  * small pieces in a frame (2026-10-30). */
-                u64 warmStart = svcGetSystemTick();
+                u64 warmStart;
                 uint32_t kb;
 
+                LogSdReadTimes();
+                warmStart = svcGetSystemTick();
                 if (isNew3ds) {
                     NitroPort_PakCacheBlocks(2048);
                 }

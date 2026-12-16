@@ -370,29 +370,53 @@ static const char *const sFieldWarm[] = {
     "arc/bm_anime_list.narc",
     "itemtool/itemdata/nuts_data.narc",
     "itemtool/itemdata/pl_item_data.narc",
+    /* An HM's cut-in (its frame, the Pokémon's picture): six reads of the
+     * card the moment it starts, the game held up ~0.5 s on a New 3DS
+     * (Strength in the Distortion World, a log of 2026-12-15). */
+    "data/field_cutin.narc",
 };
+
+/* The start of these (a NARC's list of its files, read before any of
+ * them), up to so many bytes: the Pokémon's pictures. */
+static const struct {
+    const char *path;
+    uint32_t bytes;
+} sFieldWarmStart[] = {
+    {"poketool/pokegra/pl_pokegra.narc", 24 * 1024},
+    {"poketool/pokegra/pl_otherpoke.narc", 4 * 1024},
+};
+
+/* The first bytes (at most) of path, read into the pack's memory. */
+static uint64_t warm(const char *path, uint32_t bytes)
+{
+    static unsigned char buf[64 * 1024];
+    size_t j;
+
+    for (j = 0; j < sPathCount; ++j) {
+        uint32_t size, at;
+        if (strcmp(sPaths[j].path, path) != 0) continue;
+        if (pak_find(sPak, sPaths[j].id, &size) != PAK_OK) return 0;
+        if (size > bytes) size = bytes;
+        /* (in pieces: each kept as it's read) */
+        for (at = 0; at < size; at += (uint32_t)sizeof(buf)) {
+            uint32_t n = size - at < sizeof(buf) ? size - at : (uint32_t)sizeof(buf);
+            if (pak_read(sPak, sPaths[j].id, at, buf, n) != PAK_OK) break;
+        }
+        return size;
+    }
+    return 0;
+}
 
 uint32_t NitroPort_PakWarmField(void)
 {
-    static unsigned char buf[64 * 1024];
     uint64_t total = 0;
-    size_t i, j;
+    size_t i;
 
     if (!sPak) return 0;
-    for (i = 0; i < sizeof(sFieldWarm) / sizeof(sFieldWarm[0]); ++i) {
-        for (j = 0; j < sPathCount; ++j) {
-            uint32_t size, at;
-            if (strcmp(sPaths[j].path, sFieldWarm[i]) != 0) continue;
-            if (pak_find(sPak, sPaths[j].id, &size) != PAK_OK) break;
-            /* (in pieces: each kept as it's read) */
-            for (at = 0; at < size; at += (uint32_t)sizeof(buf)) {
-                uint32_t n = size - at < sizeof(buf) ? size - at : (uint32_t)sizeof(buf);
-                if (pak_read(sPak, sPaths[j].id, at, buf, n) != PAK_OK) break;
-            }
-            total += size;
-            break;
-        }
-    }
+    for (i = 0; i < sizeof(sFieldWarm) / sizeof(sFieldWarm[0]); ++i)
+        total += warm(sFieldWarm[i], UINT32_MAX);
+    for (i = 0; i < sizeof(sFieldWarmStart) / sizeof(sFieldWarmStart[0]); ++i)
+        total += warm(sFieldWarmStart[i].path, sFieldWarmStart[i].bytes);
     return (uint32_t)(total / 1024u);
 }
 

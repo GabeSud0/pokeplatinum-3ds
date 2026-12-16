@@ -433,6 +433,25 @@ void NitroPort_Gx3dSetWideView(int screenWidth);
  * screen). 192 (the DS's height) turns that off. */
 void NitroPort_Gx3dSetView(int screenWidth, int screenHeight);
 
+/* Until set back to 0, the scene's last `triangles` triangles are kept for
+ * what's drawn after: a triangle that would go into them is left out, as
+ * one past the end is. The field keeps room for its people and effects
+ * this way while it draws its maps, so that a scene too full loses some
+ * of the far ground, never the player. In the command stream's order
+ * (flush NitroSystem's own buffer first). */
+void NitroPort_Gx3dSetSceneReserve(unsigned triangles);
+/* From here on until the next call (id 0: none), the polygons are a group
+ * drawn whole or not at all: if the scene has no room for one of them (its
+ * reserve or its end), those before it are taken out again and the rest
+ * left out, and so is the group of that id in the next 60 scenes (2
+ * seconds at 30 a second: not in one scene and out the next). The
+ * Distortion World's floors further off are drawn a map at a time so: a
+ * scene too full loses whole maps, not pieces here and there. In the
+ * command stream's order (flush NitroSystem's own buffer first). */
+void NitroPort_Gx3dSceneGroup(unsigned id);
+/* The last finished scene's triangles, with those it left out. */
+unsigned NitroPort_Gx3dLastSceneWanted(void);
+
 /* GXSTAT's bit 15 is write-one-to-clear on the DS, and resetting it
  * also clears the single-entry projection stack pointer. */
 void NitroPort_Gx3dClearStackError(void);
